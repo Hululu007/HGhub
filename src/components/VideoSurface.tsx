@@ -13,6 +13,9 @@ export interface VideoHandle {
 }
 interface Props {
   media: PreparedMedia; position: number; active: boolean; autoPlay?: boolean;
+  /** 原生播放接管时停载内嵌：不拉流、不报错、不触发 failed/refresh；
+      原生失败或静默关后恢复，内嵌重新拉流。 */
+  suspended?: boolean;
   poster?: string; muted: boolean; volume: number; rate: number; fit: "contain" | "cover" | "fill";
   /** 画面设置 16:9 / 4:3：画面框定死比例（cover 裁切），null 时画面框
    *  跟容器一样大（适应/拉伸/铺满走 object-fit）。 */
@@ -75,7 +78,7 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
     v.muted=p.muted;v.volume=p.volume;v.playbackRate=p.rate;
     v.addEventListener("loadedmetadata",metadata);v.addEventListener("error",fail);v.addEventListener("playing",playing);v.addEventListener("pause",paused);document.addEventListener("visibilitychange",visibility);
     if(p.media.format==="hls"&&hlsPlaybackPath(v)==="mse"){
-      const engine=new Hls({enableWorker:true,workerPath,autoStartLoad:p.active&&!document.hidden,startPosition:Math.max(0,p.position),backBufferLength:30,interstitialsController:undefined,contentSteeringController:undefined,enableInterstitialPlayback:false});
+      const engine=new Hls({enableWorker:true,workerPath,autoStartLoad:p.active&&!p.suspended&&!document.hidden,startPosition:Math.max(0,p.position),backBufferLength:30,interstitialsController:undefined,contentSteeringController:undefined,enableInterstitialPlayback:false});
       hls.current=engine;engine.loadSource(p.media.url);engine.attachMedia(v);
       engine.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal)fail();});
     }else v.src=p.media.url;
@@ -87,9 +90,9 @@ export default forwardRef<VideoHandle, Props>(function VideoSurface(props, forwa
   },[props.media.sessionId,props.media.version]);
   useEffect(()=>{const v=ref.current;if(v){v.muted=props.muted;v.volume=props.volume;v.playbackRate=props.rate;}},[props.muted,props.volume,props.rate]);
   /* 切后台不暂停（见上面 visibility 的注释）：只有切到别的卡片/
-     详情页（active 变 false）才停；会话在后台刷出来时也继续加载，
-     不然回环没流可供。 */
-  useEffect(()=>{if(!props.active){ref.current?.pause();hls.current?.stopLoad();}else if(hls.current)hls.current.startLoad(ref.current?.currentTime||props.position);},[props.active,props.media.sessionId,props.media.version]);
+     详情页（active 变 false）或原生接管（suspended）才停载；恢复时
+     继续从当前位置拉流。 */
+  useEffect(()=>{if(!props.active||props.suspended){ref.current?.pause();hls.current?.stopLoad();}else if(hls.current)hls.current.startLoad(ref.current?.currentTime||props.position);},[props.active,props.suspended,props.media.sessionId,props.media.version]);
   const dimensions=()=>{const v=ref.current!;if(Number.isFinite(v.duration))latest.current.onDuration(v.duration);if(v.videoWidth)latest.current.onSize(v.videoWidth,v.videoHeight);};
   const buffered=(v:HTMLVideoElement)=>{props.onBuffered(v.duration&&v.buffered.length?v.buffered.end(v.buffered.length-1)/v.duration:0);let ahead=0;for(let i=0;i<v.buffered.length;i++)if(v.buffered.start(i)<=v.currentTime+.1&&v.buffered.end(i)>v.currentTime)ahead=v.buffered.end(i)-v.currentTime;props.onBuffer?.(ahead);};
   return <div className="absolute inset-0 overflow-hidden flex items-center justify-center" onClick={props.onClick}>

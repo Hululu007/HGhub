@@ -87,8 +87,11 @@ AVPlayer → mpv → AetherEngine → 回落 WebView。AetherEngine 是新接的
 WebView 时，点选集直接按所选内核开原生（`Feed.tsx` 的自动打开，
 只在详情页生效，首页预览卡片仍内嵌 WebView）；点选集后内嵌不自动
 播、也不出 WebView 播放界面，直接进原生（`autoNative` 关掉内嵌
-autoPlay 与 playIntent 续播，`nativePending` 窗口期里内嵌控制层也
-藏起；原生打不开时 openNative 自己 toast，内嵌接着播）。WebView
+autoPlay 与 playIntent 续播；原生是当前模式且本集原生没失败时，
+内嵌停载（`VideoSurface` 的 `suspended`，不拉流、不报错）并整层
+盖黑，点选集、原生重开、退出原生三处都不再闪出 WebView 海报——
+151 录像：内嵌还在后台拉同一条回环流，报错会触发 refresh 重开
+原生，缝里露海报；原生打不开或播错时放行内嵌，内嵌接着播）。WebView
 更多菜单里选了新引擎不切当前播放，下次选集或点菜单里的“原生播放”
 时才按新引擎打开；原生更多面板里切内核是当场切（见下节）。
 v0.0.150 起：退出原生（点 × / Done）直接退出该集，不再回落

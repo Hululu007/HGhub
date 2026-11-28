@@ -58,9 +58,19 @@ export default function Feed({media, position, active=true, preparing=false, err
      都按它关；原生正在打开的窗口期（nativePending）里内嵌控制层也藏起。 */
   const autoNative = platform === "ios" && !preview && active && playbackEngine !== "webview";
   const [nativePending, setNativePending] = useState(false);
+  /* 原生是当前模式、且本集原生没明确失败时，内嵌不露面也不拉流：
+     151 录像证实：原生开着时内嵌还在后台拉同一条回环流，HLS 一报
+     错就触发 failed() → media.refresh → 版本号涨 → 新 playKey →
+     自动开原生又关又开，关开的缝里海报就露出来了；退出时 dismiss
+     动画里也一样。nativeFailedKey 记失败那集的 playKey：失败才放行
+     内嵌（回落），换集/刷新后新 playKey 自动重新盖住。 */
+  const [nativeFailedKey, setNativeFailedKey] = useState("");
+  const nativeMode = platform === "ios" && !preview && playbackEngine !== "webview";
   const boxRef=useRef<HTMLDivElement>(null), videoRef=useRef<VideoHandle>(null);
   const lastWheel=useRef(0);
   const playKey=media ? `${media.sessionId}:${media.version}` : "pending", playUrl=media?.url;
+  const playKeyRef = useRef(playKey); playKeyRef.current = playKey;
+  const nativeHidesInline = nativeMode && nativeFailedKey !== playKey;
   const [hint,setHint]=useState("");
   const toast=(message:string,_kind?:string)=>setHint(message);
   useEffect(()=>{if(!hint)return;const t=window.setTimeout(()=>setHint(""),2200);return()=>window.clearTimeout(t);},[hint]);
@@ -560,6 +570,8 @@ export default function Feed({media, position, active=true, preparing=false, err
       onNativePlayerError((e) => {
         setNativePending(false);
         if (isLocalNativePlayback()) { clearLocalNativePlayback(); toast(e.message || "本地文件播放失败"); return; }
+        // 原生挂了才放行内嵌（回落）：盖子撤掉、内嵌恢复拉流再播。
+        setNativeFailedKey(playKeyRef.current);
         toast(e.message || "原生播放失败，已回落 WebView"); fallbackToWebView(nativePosition.current);
       }),
       onNativePlayerClosed((e) => {
@@ -592,6 +604,8 @@ export default function Feed({media, position, active=true, preparing=false, err
       try {
         await openNativePlayer({ engine, url: media.url, sessionId: media.sessionId, position: startPosition ?? time, rate, volume, muted, title, hardwareAcceleration: mpvHardwareAcceleration, pictureMode, playbackEngine: engineOverride ?? playbackEngine, panels: Object.keys(panels) });
         videoRef.current?.pause();
+        // 原生打开了：本集内嵌不再是回落候选，盖子重新盖上（停载 + 遮黑）。
+        setNativeFailedKey("");
         // 诊断（v0.0.138）：写清到底哪个引擎打开了，免得轮询没输出时分不清
         // 是 mpv 没打开（回落到别的引擎）还是 mpv 打开了但诊断没出来。
         void invoke("debug_log", { msg: `[diag] native player opened, engine=${engine}` }).catch(() => {});
@@ -601,15 +615,18 @@ export default function Feed({media, position, active=true, preparing=false, err
         lastError = error instanceof Error ? error.message : String(error);
       }
     }
+    // 全链都打不开：放行内嵌（回落），调用方接着播内嵌。
+    setNativeFailedKey(playKey);
     toast(lastError || "原生播放器不可用");
     return false;
   };
   const openNativeRef = useRef(openNative); openNativeRef.current = openNative;
   /* 点选集直接进原生（v0.0.147 起自动开原生，本次改成不先过 WebView）：
      详情页（非首页预览）上，每条新选集一就绪、所选内核不是 webview 时
-     直接开原生；开原生之前内嵌不自动播（autoPlay 按 autoNative 关掉，
-     nativePending 窗口期里内嵌控制层也藏起），原生盖住全屏后不再看到
-     WebView 播放界面；首页预览卡片不受影响，仍内嵌 WebView。原生打不开
+     直接开原生；原生是当前模式时内嵌停载并整层盖黑（151 录像：内嵌
+     还在后台拉同一条回环流，报错会触发 refresh 重开原生，缝里露海
+     报），点选集、重开、退出三处都不再闪出 WebView 界面；首页预览
+     卡片不受影响，仍内嵌 WebView。原生打不开
      时 openNative 自己 toast，内嵌接着播；关掉原生后直接退出该集
      （v0.0.150：不再回落内嵌，点 × 就是关掉这集）；同一 playKey 只自动
      开一次；中途把引擎从 webview 切过来也不追开，当前这集用手动“原生播放”。 */
@@ -673,6 +690,8 @@ export default function Feed({media, position, active=true, preparing=false, err
           const panel = value as SurfacePanel;
           if (panel !== "info" && panel !== "downloads" && !panelsRef.current[panel as PlayerPanel]) return;
           await closeNativePlayer().catch(() => {});
+          // 静默关原生后内嵌要露出来（面板盖在内嵌上面），不然盖子一直遮着。
+          setNativeFailedKey(playKeyRef.current);
           setPanel(panel);
           return;
         }
@@ -1125,6 +1144,7 @@ export default function Feed({media, position, active=true, preparing=false, err
                       poster={fs ? undefined : posterUrl}
                       autoPlay={!autoNative}
                       active={active}
+                      suspended={nativeHidesInline}
                       
                       muted={muted}
                       volume={volume}
@@ -1498,6 +1518,11 @@ export default function Feed({media, position, active=true, preparing=false, err
           自身 20px 内边距还在，内容离边约 64pt，左右都避开刘海；info
           面板左沿仍保持 330px（v0.0.29），只补右边。竖屏与桌面不受影响。 */}
       {isDesktop ? <div className={`desktop-dock-panel ${panel ? "is-open" : ""}`}><div className="desktop-dock-inner">{panelContent}</div></div> : <Sheet open={!!panel && active} z="z-[60]" onClose={() => setPanel(null)}><div role="dialog" aria-modal="true" aria-label="播放面板" className="hg-player-sheet flex flex-col" style={vpLandscape ? (panel === "info" ? { paddingLeft: 330, paddingRight: "var(--sar, 12px)" } : { paddingLeft: "var(--sal, 12px)", paddingRight: "var(--sar, 12px)" }) : undefined}>{panelContent}</div></Sheet>}
+      {/* 原生接管时把内嵌整个盖黑：点选集进原生、原生重开、退出原生
+          这三处，内嵌海报都不该闪出来（151 录像）。面板 z-60、提示
+          z-50 都在盖子上面；原生失败或静默关后 nativeFailedKey 会放行
+          内嵌，盖子随即撤掉。 */}
+      {nativeHidesInline && <div className="absolute inset-0 z-40 bg-black" aria-hidden="true" />}
       </div>
       {hint&&<div role="status" className="hg-hint absolute top-1/3 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-black/70 text-white text-xs pointer-events-none">{hint}</div>}
       {controlsLocked && <PlaybackLock active={active} onUnlock={() => { setControlsLocked(false); wake(); }} />}
