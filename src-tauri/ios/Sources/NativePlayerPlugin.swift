@@ -176,8 +176,10 @@ protocol NativePlayerEngine: AnyObject {
   func setVolume(_ volume: Double, muted: Bool)
   /// 拆播放器、dismiss 容器；completion 在 dismiss 动画跑完后跑（容器
   /// 已不在时直接跑）。插件切内核时靠它先拆旧引擎再开新引擎，present
-  /// 才不会撞上 dismiss 转场；其余调用方不传 completion，行为与以前一样。
-  func close(completion: (() -> Void)? = nil)
+  /// 才不会撞上 dismiss 转场。注意：协议方法不能写默认值（Swift 不允许），
+  /// 所以经协议类型调时必须传参（传 nil 即不等待）；各引擎自己的实现
+  /// 保留 = nil，引擎内部仍可直接 close()。
+  func close(completion: (() -> Void)?)
 }
 
 struct NativePlayerUnavailableError: LocalizedError {
@@ -329,7 +331,7 @@ class NativePlayerPlugin: Plugin {
 
   @objc public func close(_ invoke: Invoke) throws {
     DispatchQueue.main.async {
-      self.engine?.close()
+      self.engine?.close(completion: nil)
       self.engine = nil
       invoke.resolve()
     }
