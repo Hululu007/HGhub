@@ -802,14 +802,20 @@ Vincent Herbst 的独立开源引擎，不是 MDK 改名。
   `libdovi.a` 是静态库、已链进主程序，不用嵌）。**framework 与
   `libdovi.a` 都优先从原包 xcframework 的 `ios-arm64` slice 取**
   （`checkouts/FFmpegBuild/Sources/<name>.xcframework` 与
-  `checkouts/LibDovi/Dovi.xcframework`；原包路径不存在时才回退
-  到产物目录里同目录的那份）。产物目录里 iOS 与 macOS 两份混
-  在一起、按目录锚定是拼运气：150 第四、五轮 CI 里产物目录的
-  `libdovi.a` 是 macOS slice（两轮 ld 报错的对象名完全相同），
-  第六轮里产物目录的 6 个 framework（avcodec/avfilter/avformat/
-  avutil/swresample/swscale）也是 macOS slice——同样的代码同样
-  的目录，150d/150e 拿到 iOS、150f 拿到 macOS，read_dir 顺序
-  一变就翻车；只有原包 slice 是确定的 iOS 版。
+  `checkouts/LibDovi/Dovi.xcframework`；`<name>` 是去掉
+  `.framework` 后缀的库名，如 `AetherLibavcodec.xcframework`；
+  原包路径不存在时才回退到产物目录里同目录的那份）。产物目录
+  里 iOS 与 macOS 两份混在一起、按目录锚定是拼运气：150 第四、
+  五轮 CI 里产物目录的 `libdovi.a` 是 macOS slice（两轮 ld
+  报错的对象名完全相同），第六轮里产物目录的 6 个 framework
+  （avcodec/avfilter/avformat/avutil/swresample/swscale）也是
+  macOS slice——同样的代码同样的目录，150d/150e 拿到 iOS、
+  150f 拿到 macOS，read_dir 顺序一变就翻车；只有原包 slice
+  是确定的 iOS 版。第七轮又栽在同一个地方：原包路径拼错了
+  （`AetherLibavcodec.framework.xcframework`，多了个
+  `.framework`），`is_dir()` 恒为 false，静默回退到了产物目
+  录的 macOS 份——测试夹具也是按错名字建的，所以本地测过了
+  也没发现；夹具必须按上游真实布局建。
 - **接入形态**：源码 SwiftPM 包；FFmpeg 以预编译动态 framework 随
   包分发（FFmpegBuild，约 10.5MB）；整包增量估计 11–15MB，集成
   后以实测 IPA 为准。只 link `AetherEngine` product；SMB 播放用的

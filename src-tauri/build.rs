@@ -182,11 +182,14 @@ fn stage_aether_frameworks(manifest_dir: &Path) {
     let mut staged_frameworks: Vec<PathBuf> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     for name in &names {
+        // xcframework 目录名是去掉了 .framework 后缀的库名
+        //（AetherLibavcodec.xcframework，不是 AetherLibavcodec.framework.xcframework）。
+        let base = name.strip_suffix(".framework").unwrap_or(name);
         let xc = swift_root
             .join("checkouts")
             .join("FFmpegBuild")
             .join("Sources")
-            .join(format!("{name}.xcframework"))
+            .join(format!("{base}.xcframework"))
             .join("ios-arm64")
             .join(name);
         if xc.is_dir() {
