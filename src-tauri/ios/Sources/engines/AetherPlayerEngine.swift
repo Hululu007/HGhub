@@ -22,6 +22,7 @@
 // macOS 构建时经 SwiftLinker 编成静态库链进 Rust。
 
 import AetherEngine
+import AVFoundation
 import UIKit
 
 final class AetherPlayerEngine: NSObject, NativePlayerEngine {
@@ -43,6 +44,11 @@ final class AetherPlayerEngine: NSObject, NativePlayerEngine {
   private var lastVideoWidth = 0
   private var lastVideoHeight = 0
   private var lastPlaying = false
+  /// 更多面板用的静态配置（open() 里按前端发来的值存）：画面设置、前端
+  /// store 里选中的播放内核、有选集/画质与线路/评论面板的源。
+  private var pictureMode = "fit"
+  private var playbackEngine = "auto"
+  private var availablePanels: Set<String> = []
 
   /// 当前视频原始分辨率；未知时为 .zero（前端与覆盖层按 0 处理为不显示）。
   var videoSize: CGSize {
@@ -65,12 +71,16 @@ final class AetherPlayerEngine: NSObject, NativePlayerEngine {
   func open(
     url: URL, position: Double, rate: Double, volume: Double, muted: Bool, title: String?,
     hardwareAcceleration: Bool,
+    pictureMode: String, playbackEngine: String, panels: [String],
     present: @escaping (UIViewController) -> Void,
     completion: @escaping (Result<NativePlayerState, Error>) -> Void
   ) {
     self.rate = rate
     self.volume = volume
     self.muted = muted
+    self.pictureMode = pictureMode
+    self.playbackEngine = playbackEngine
+    self.availablePanels = Set(panels)
     // AetherEngine 没有硬解开关：preferredDecodePath 永远 .automatic，
     // 引擎按编码自己分流；硬件加速开关只对 mpv 生效，这里忽略。
     // title 由覆盖层顶栏显示。
@@ -97,7 +107,12 @@ final class AetherPlayerEngine: NSObject, NativePlayerEngine {
       playerView.leadingAnchor.constraint(equalTo: container.view.leadingAnchor),
       playerView.trailingAnchor.constraint(equalTo: container.view.trailingAnchor),
     ])
-    let overlay = MPVControlOverlay(engine: self, title: title)
+    let overlay = MPVControlOverlay(
+      engine: self, title: title,
+      panelConfig: NativeMorePanelConfig(
+        engineName: "aether", playbackEngine: playbackEngine, pictureMode: pictureMode,
+        hardwareAcceleration: hardwareAcceleration, supportsFixedAspect: false,
+        availablePanels: availablePanels))
     overlay.translatesAutoresizingMaskIntoConstraints = false
     container.view.addSubview(overlay)
     NSLayoutConstraint.activate([
@@ -118,6 +133,10 @@ final class AetherPlayerEngine: NSObject, NativePlayerEngine {
         let engine = try AetherEngine()
         self.engine = engine
         engine.bind(view: playerView)
+        // 画面设置（WebView 更多播放选项里当前值）：AetherEngine 只有
+        // videoGravity 三档，没有定死比例的口子，16:9 / 4:3 不会出现
+        // 在面板里；load 之前设好，首帧就按它铺。
+        engine.videoGravity = Self.videoGravity(for: self.pictureMode)
         _ = try await engine.load(
           url: url,
           startPosition: position > 0 ? position : nil,
@@ -166,13 +185,47 @@ final class AetherPlayerEngine: NSObject, NativePlayerEngine {
     }
   }
 
-  /// 覆盖层关闭按钮调：先拆播放器再发 .closed（与 MPVEngine.userClose 同义）。
-  func userClose() {
-    close()
-    eventHandler?(.closed)
+  /// 画面设置（与 WebView 更多播放选项同一批值）：AetherEngine 只有
+  /// videoGravity 三档——适应 .resizeAspect、拉伸 .resize、铺满
+  /// .resizeAspectFill；没有定死 16:9 / 4:3 的口子，面板里也不给这两档。
+  /// 上游类是 @MainActor，videoGravity 的写走 MainActor 任务。
+  static func videoGravity(for mode: String) -> AVLayerVideoGravity {
+    switch mode {
+    case "stretch": return .resize
+    case "fill": return .resizeAspectFill
+    default: return .resizeAspect
+    }
   }
 
-  func close() {
+  func setPictureMode(_ mode: String) {
+    self.pictureMode = mode
+    let gravity = Self.videoGravity(for: mode)
+    Task { @MainActor [weak self] in
+      self?.engine?.videoGravity = gravity
+    }
+  }
+
+  /// 更多面板里需要前端办的事：原样发 "native-player-action" 事件，
+  /// 前端在 Feed 里接住办（切内核、硬件加速开关、SenPlayer、下载、
+  /// 打开前端面板）。
+  func requestAction(_ action: String, _ value: String?) {
+    eventHandler?(.action(action, value))
+  }
+
+  /// 用户点覆盖层的关闭（×）：先拆播放器，等 dismiss 动画跑完再发
+  /// .closed（与 MPVEngine.userClose 同路；直接发的话前端随后发的
+  /// 竖屏请求正撞上转场，iOS 拒掉，屏幕一直停横屏——150 的 bug）。
+  /// 容器已不在时直接发，不等动画。
+  func userClose() {
+    guard container != nil else {
+      close()
+      eventHandler?(.closed)
+      return
+    }
+    close { [weak self] in self?.eventHandler?(.closed) }
+  }
+
+  func close(completion: (() -> Void)? = nil) {
     timer?.invalidate()
     timer = nil
     let engine = self.engine
@@ -185,7 +238,7 @@ final class AetherPlayerEngine: NSObject, NativePlayerEngine {
       engine?.stop()
       if let view = view { engine?.unbind(view: view) }
     }
-    teardownContainer()
+    teardownContainer(completion: completion)
     didFireEnded = false
     didFireError = false
   }
@@ -235,11 +288,17 @@ final class AetherPlayerEngine: NSObject, NativePlayerEngine {
     overlay?.refresh(state: currentState)
   }
 
-  private func teardownContainer() {
+  private func teardownContainer(completion: (() -> Void)? = nil) {
     overlay?.teardown()
     overlay?.removeFromSuperview()
     overlay = nil
-    container?.dismiss(animated: true, completion: nil)
+    // 容器已不在时 completion 直接跑：插件切内核时先关旧引擎再开新引擎，
+    // 关的那步没容器（打开失败半路）也不能把新引擎的 open 挂住。
+    if let container = container {
+      container.dismiss(animated: true, completion: completion)
+    } else {
+      completion?()
+    }
     container = nil
   }
 }

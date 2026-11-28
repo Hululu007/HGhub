@@ -408,6 +408,11 @@ final class MPVEngine: NSObject, NativePlayerEngine {
   private var engineName = "mpv"
   private var videoW = 0
   private var videoH = 0
+  /// 更多面板用的静态配置（open() 里按前端发来的值存）：画面设置、前端
+  /// store 里选中的播放内核、有选集/画质与线路/评论面板的源。
+  private var pictureMode = "fit"
+  private var playbackEngine = "auto"
+  private var availablePanels: Set<String> = []
 
   // 诊断（v0.0.137）：136 真机证实 .log 事件到不了前端（open 标记是同步
   // 发的、不经过事件循环，它都没来），所以诊断改走 state 命令：mpv 日志
@@ -479,9 +484,13 @@ final class MPVEngine: NSObject, NativePlayerEngine {
   func open(
     url: URL, position: Double, rate: Double, volume: Double, muted: Bool, title: String?,
     hardwareAcceleration: Bool,
+    pictureMode: String, playbackEngine: String, panels: [String],
     present: @escaping (UIViewController) -> Void,
     completion: @escaping (Result<NativePlayerState, Error>) -> Void
   ) {
+    self.pictureMode = pictureMode
+    self.playbackEngine = playbackEngine
+    self.availablePanels = Set(panels)
     // 懒加载：到这里（用户选了 mpv）才 dlopen libmpv.2.dylib。
     // 启动时不走这里，所以启动完全不受 mpv 影响。
     let loaded = loadMPVAPI()
@@ -566,6 +575,9 @@ final class MPVEngine: NSObject, NativePlayerEngine {
       return
     }
     self.mpv = handle
+    // 画面设置（WebView 更多播放选项里当前值）：initialize 之后就能设
+    // 属性，loadfile 之前设好，首帧就按它铺。
+    setPictureMode(pictureMode)
     // render-context 必须在 GL 上下文是当前时建（render_gl.h），且
     // 只能在渲染线程（glQueue）上调。建失败就当 mpv 不可用——不回落
     // wid（142 已去掉 wid 路），播放链会回落 AVPlayer/WebView。
@@ -618,7 +630,12 @@ final class MPVEngine: NSObject, NativePlayerEngine {
     // 倍速、旋转）+ 手势（单击显隐、双击播放/暂停、左半屏竖滑亮度、
     // 右半屏竖滑系统音量、横滑快进/快退）+ 按分辨率自动横竖屏。
     // AVPlayer 用系统控制条，不走这里。
-    let overlay = MPVControlOverlay(engine: self, title: title)
+    let overlay = MPVControlOverlay(
+      engine: self, title: title,
+      panelConfig: NativeMorePanelConfig(
+        engineName: "mpv", playbackEngine: playbackEngine, pictureMode: pictureMode,
+        hardwareAcceleration: hardwareAcceleration, supportsFixedAspect: true,
+        availablePanels: availablePanels))
     overlay.translatesAutoresizingMaskIntoConstraints = false
     container.view.addSubview(overlay)
     NSLayoutConstraint.activate([
@@ -724,6 +741,35 @@ final class MPVEngine: NSObject, NativePlayerEngine {
     setFlag(handle, "mute", muted)
   }
 
+  /// 画面设置（与 WebView 更多播放选项同一批值）：mpv 用三个属性拼——
+  /// video-aspect-override（-1 = 不定死、16:9 / 4:3 定死）、keepaspect
+  /// （no = 拉伸铺满窗口）、panscan（1 = 裁切铺满）。都是运行时属性，
+  /// 打开后在面板里改也立即生效。
+  func setPictureMode(_ mode: String) {
+    guard let handle = mpv, let api = api else { return }
+    self.pictureMode = mode
+    var aspect: UnsafePointer<CChar>?
+    switch mode {
+    case "16:9":
+      aspect = ("16:9" as NSString).utf8String
+    case "4:3":
+      aspect = ("4:3" as NSString).utf8String
+    default:
+      aspect = ("-1" as NSString).utf8String
+    }
+    api.setProperty(handle, "video-aspect-override", MPV_FORMAT_STRING, &aspect)
+    setFlag(handle, "keepaspect", mode != "stretch")
+    var panscan: Double = mode == "fill" ? 1 : 0
+    api.setProperty(handle, "panscan", MPV_FORMAT_DOUBLE, &panscan)
+  }
+
+  /// 更多面板里需要前端办的事：原样发 "native-player-action" 事件，
+  /// 前端在 Feed 里接住办（切内核、硬件加速开关、SenPlayer、下载、
+  /// 打开前端面板）。
+  func requestAction(_ action: String, _ value: String?) {
+    eventHandler?(.action(action, value))
+  }
+
   func close(completion: (() -> Void)? = nil) {
     timer?.invalidate()
     timer = nil
@@ -751,7 +797,13 @@ final class MPVEngine: NSObject, NativePlayerEngine {
     overlay?.teardown()
     overlay?.removeFromSuperview()
     overlay = nil
-    container?.dismiss(animated: true, completion: completion)
+    // 容器已不在时 completion 直接跑：插件切内核时先关旧引擎再开新引擎，
+    // 关的那步没容器（打开失败半路）也不能把新引擎的 open 挂住。
+    if let container = container {
+      container.dismiss(animated: true, completion: completion)
+    } else {
+      completion?()
+    }
     container = nil
     didFireEnded = false
     didFireError = false

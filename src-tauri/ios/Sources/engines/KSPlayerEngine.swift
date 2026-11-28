@@ -49,12 +49,13 @@ final class KSPlayerEngine: NSObject, NativePlayerEngine {
   func open(
     url: URL, position: Double, rate: Double, volume: Double, muted: Bool, title: String?,
     hardwareAcceleration: Bool,
+    pictureMode: String, playbackEngine: String, panels: [String],
     present: @escaping (UIViewController) -> Void,
     completion: @escaping (Result<NativePlayerState, Error>) -> Void
   ) {
     // KSPlayer 的倍速/音量由前端 open 后的 setRate/setVolume 命令再调，
     // 这里只保证起播位置正确。
-    _ = (rate, volume, muted, title, hardwareAcceleration)
+    _ = (rate, volume, muted, title, hardwareAcceleration, pictureMode, playbackEngine, panels)
     // FFmpeg 路：默认的 AVPlayer 路只吃苹果支持的格式，KSMEPlayer
     // 才能吃全格式；没这行 MKV/FLV 这类源会直接播不了。
     KSOptions.secondPlayerType = KSMEPlayer.self
@@ -110,13 +111,19 @@ final class KSPlayerEngine: NSObject, NativePlayerEngine {
     playerView?.setVolume(muted ? 0 : Float(volume))
   }
 
-  func close() {
+  func close(completion: (() -> Void)? = nil) {
     timer?.invalidate()
     timer = nil
     playerView?.pause()
     playerView?.removeFromSuperview()
     playerView = nil
-    container?.dismiss(animated: true, completion: nil)
+    // 容器已不在时 completion 直接跑：插件切内核时先关旧引擎再开新引擎，
+    // 关的那步没容器（打开失败半路）也不能把新引擎的 open 挂住。
+    if let container = container {
+      container.dismiss(animated: true, completion: completion)
+    } else {
+      completion?()
+    }
     container = nil
   }
 }
@@ -140,10 +147,11 @@ final class KSPlayerEngine: NSObject, NativePlayerEngine {
   func open(
     url: URL, position: Double, rate: Double, volume: Double, muted: Bool, title: String?,
     hardwareAcceleration: Bool,
+    pictureMode: String, playbackEngine: String, panels: [String],
     present: @escaping (UIViewController) -> Void,
     completion: @escaping (Result<NativePlayerState, Error>) -> Void
   ) {
-    _ = (url, position, rate, volume, muted, title, present, hardwareAcceleration)
+    _ = (url, position, rate, volume, muted, title, present, hardwareAcceleration, pictureMode, playbackEngine, panels)
     completion(
       .failure(
         NativePlayerUnavailableError(message:
@@ -158,7 +166,7 @@ final class KSPlayerEngine: NSObject, NativePlayerEngine {
   func seek(to position: Double) {}
   func setRate(_ rate: Double) {}
   func setVolume(_ volume: Double, muted: Bool) {}
-  func close() {}
+  func close(completion: (() -> Void)? = nil) { completion?() }
 }
 
 #endif

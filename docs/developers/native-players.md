@@ -23,6 +23,8 @@ React（Feed.tsx：详情页点选集自动打开 + 更多播放选项菜单里�
   → src-tauri/ios/Sources/engines/ 下各引擎适配（原生全屏 present，退出时发回事件）
   → 前端收到 native-player-time / -ended / -error 后回写进度、-error 回落 WebView；
   -closed（点 × / Done）是退出该集，不再回落 WebView（v0.0.150）
+  → 原生更多面板里需要前端办的事走 native-player-action（切内核、
+  硬件加速、SenPlayer、下载、打开前端面板），见“原生更多播放选项”
 ```
 
 取流：各引擎都直接播 Rust `media.rs` 给的本地回环地址
@@ -83,13 +85,54 @@ AVPlayer → mpv → AetherEngine → 回落 WebView。AetherEngine 是新接的
 “播放内核”选择器，和播放页“更多播放选项”菜单里的“播放内核”
 选择行。菜单只在 iOS 显示。v0.0.147 起：详情页上所选内核不是
 WebView 时，点选集直接按所选内核开原生（`Feed.tsx` 的自动打开，
-只在详情页生效，首页预览卡片仍内嵌 WebView）；选了新引擎不切
-当前播放，下次选集或点菜单里的“原生播放”时才按新引擎打开。
+只在详情页生效，首页预览卡片仍内嵌 WebView）；点选集后内嵌不自动
+播、也不出 WebView 播放界面，直接进原生（`autoNative` 关掉内嵌
+autoPlay 与 playIntent 续播，`nativePending` 窗口期里内嵌控制层也
+藏起；原生打不开时 openNative 自己 toast，内嵌接着播）。WebView
+更多菜单里选了新引擎不切当前播放，下次选集或点菜单里的“原生播放”
+时才按新引擎打开；原生更多面板里切内核是当场切（见下节）。
 v0.0.150 起：退出原生（点 × / Done）直接退出该集，不再回落
 WebView 内嵌；选了什么内核就默认用什么内核播，WebView 只在明
 确选了 webview、或原生打不开/播错时才用。
 播放画面右上角不再放“原生播放”pill（v0.0.22 删掉），手动入口
 只在更多菜单里。
+
+## 原生更多播放选项
+
+原生播放界面（mpv / AetherEngine / AVPlayer）上也有“更多播放选项”：
+与 WebView 全屏控制栏同一批入口，由 Swift 侧的共享面板
+`NativeMorePanel`（`src-tauri/ios/Sources/engines/NativeMorePanel.swift`）
+画出来，mpv 与 AetherEngine 复用 `MPVControlOverlay` 顶栏的 ⋯ /
+选集按钮，AVPlayer 在 `contentOverlayView` 分辨率角标下面放同样的
+两个按钮。面板内容：播放速度、音量、播放内核、硬件加速（仅 mpv
+生效，下次原生播放起作用）、画面设置、SenPlayer 播放、下载、选集 /
+影片信息 / 作品详情 / 画质与线路 / 评论 / 下载管理、退出播放。
+
+原生侧没有这些数据/界面时，面板不自己做，经 `native-player-action`
+事件（与 time/ended/error/closed/log 同一个 `native-player` 通道，
+不新加 Rust 命令，不改 ACL）交给前端办（`Feed.tsx` 接
+`onNativePlayerAction`）：切内核、硬件加速开关写 store、跳
+SenPlayer、下载、打开前端面板。选集 / 作品详情 / 影片信息 / 画质
+与线路 / 评论 / 下载管理不原生重做：面板发 `openPanel`，前端静默
+关掉原生（不发 `.closed`、不退出该集）再打开已有的前端面板；面板
+里没有的键不响应；选了集就走自动开原生直接回原生播放。收藏与画中
+画不在原生面板里：收藏在模态下没有可见反馈；mpv / Aether 没有画
+中画的路（AVPlayer 用系统自带的）。
+
+画面设置三档（与 WebView 更多播放选项同一批值）：适应 / 拉伸 /
+铺满。mpv 用 `video-aspect-override`（"-1"/"16:9"/"4:3"）+
+`keepaspect` + `panscan` 实现，定死 16:9 / 4:3 只在 mpv 给；
+AVPlayer / Aether 用 `videoGravity`（.resizeAspect/.resize/
+.resizeAspectFill），没有定死比例的口子，面板里也不给这两档。
+
+切内核时插件先拆旧引擎、等 dismiss 动画跑完再开新引擎
+（`NativePlayerEngine.close(completion:)`；present 正撞上 dismiss
+转场会被 UIKit 直接丢掉）。插件主动关（切内核、卸载清理）不发
+`.closed`：mpv / Aether 的 `.closed` 只从用户点 × 的 dismiss
+completion 里发，AVPlayer 的 `.closed` 只从 Done 的 viewDidDisappear
+里发（`suppressClosed` 挡住插件主动关的 dismiss）；否则切内核时
+旧引擎的 dismiss 会误触发 `.closed`，前端以为用户点了 ×、直接
+退出该集。
 
 ## 各引擎
 

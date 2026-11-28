@@ -116,11 +116,15 @@ fn open_payload(
     muted: bool,
     title: Option<String>,
     hardware_acceleration: bool,
+    picture_mode: String,
+    playback_engine: String,
+    panels: Vec<String>,
 ) -> Value {
     // 注意：这里的 session_id 是发给 Swift 插件的载荷键名（Swift 侧按
     // snake_case 解），与 Tauri invoke 参数名是两回事。Tauri invoke 默认
     // 按 camelCase 传参（tauri-macros 默认 rename_all="camelCase"），所以
-    // 前端 nativePlayer.ts 里 invoke 用的是 sessionId。
+    // 前端 nativePlayer.ts 里 invoke 用的是 sessionId。picture_mode /
+    // playback_engine 同理（前端发 pictureMode / playbackEngine）。
     json!({
         "engine": engine,
         "url": url,
@@ -131,6 +135,9 @@ fn open_payload(
         "muted": muted,
         "title": title,
         "hardware_acceleration": hardware_acceleration,
+        "picture_mode": picture_mode,
+        "playback_engine": playback_engine,
+        "panels": panels,
     })
 }
 
@@ -147,11 +154,14 @@ pub async fn native_player_open(
     muted: bool,
     title: Option<String>,
     hardware_acceleration: bool,
+    picture_mode: String,
+    playback_engine: String,
+    panels: Vec<String>,
 ) -> Result<NativePlayerState, String> {
     forward(
         &plugin,
         "open",
-        open_payload(engine, url, session_id, position, rate, volume, muted, title, hardware_acceleration),
+        open_payload(engine, url, session_id, position, rate, volume, muted, title, hardware_acceleration, picture_mode, playback_engine, panels),
     )
     .await
 }
@@ -168,8 +178,11 @@ pub fn native_player_open(
     muted: bool,
     title: Option<String>,
     hardware_acceleration: bool,
+    picture_mode: String,
+    playback_engine: String,
+    panels: Vec<String>,
 ) -> Result<NativePlayerState, String> {
-    let _ = (engine, url, session_id, position, rate, volume, muted, title, hardware_acceleration);
+    let _ = (engine, url, session_id, position, rate, volume, muted, title, hardware_acceleration, picture_mode, playback_engine, panels);
     Err("当前平台不支持原生播放器".into())
 }
 

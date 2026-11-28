@@ -1,7 +1,9 @@
 // mpv 原生播放的控制层（v0.0.146）：原生 UIKit 覆盖层，跟 WebView 内嵌看齐。
-// 顶栏（关闭 + 标题 + 分辨率）+ 底栏（播放/暂停、进度、静音、倍速、旋转）
-// + 手势（单击显隐、双击播放/暂停、左半屏竖滑亮度、右半屏竖滑系统音量、
-// 横滑快进/快退）+ 按视频分辨率自动横竖屏 + 手动旋转 + 横屏隐藏状态栏。
+// 顶栏（关闭 + 标题 + 锁定 + 选集 + 更多 + 分辨率）+ 底栏（播放/暂停、
+// 进度、静音、倍速、旋转）+ 手势（单击显隐、双击播放/暂停、左半屏竖滑亮
+// 度、右半屏竖滑系统音量、横滑快进/快退）+ 按视频分辨率自动横竖屏 +
+// 手动旋转 + 横屏隐藏状态栏 + “更多播放选项”面板（与 WebView 更多播放
+// 选项同款内容，原生实现，见 NativeMorePanel）。
 // AVPlayer 用系统控制条，不走这里；MDK/KSPlayer 未实现。
 // 亮度/系统音量的做法与详情页手势一致（见 OrientationPlugin：亮度走
 // UIScreen.main.brightness，下限 0.05；音量走藏起来的 MPVolumeView 滑块，
@@ -17,8 +19,10 @@ import UIKit
 
 /// 控制层的操作目标：覆盖层只认这套方法，不认具体引擎类。
 /// mpv（MPVEngine）与 AetherEngine（AetherPlayerEngine）都实现它，
-/// 所以两家共用同一个覆盖层；方法与 NativePlayerEngine 协议一致，
-/// 另加 userClose（关闭按钮：先拆覆盖层再发 .closed）。
+/// AVPlayer（AVPlayerEngine）也实现它，所以三家共用同一个“更多播放选项”
+/// 面板；方法与 NativePlayerEngine 协议一致，另加 userClose（关闭按钮：
+/// 先拆覆盖层再发 .closed）、setPictureMode（画面设置）与 requestAction
+/// （面板里需要前端办的事，原样发 "native-player-action" 事件）。
 protocol NativePlayerControlTarget: AnyObject {
   func play()
   func pause()
@@ -26,6 +30,8 @@ protocol NativePlayerControlTarget: AnyObject {
   func setRate(_ rate: Double)
   func setVolume(_ volume: Double, muted: Bool)
   func userClose()
+  func setPictureMode(_ mode: String)
+  func requestAction(_ action: String, _ value: String?)
 }
 
 /// 原生播放的控制覆盖层。mpv 在 v0.0.146 起用它，AetherEngine 在
@@ -39,6 +45,7 @@ protocol NativePlayerControlTarget: AnyObject {
 /// （顶栏/底栏）上的触摸交给按钮和滑块。
 final class MPVControlOverlay: UIView, UIGestureRecognizerDelegate {
   weak var engine: (any NativePlayerControlTarget)?
+  private let panelConfig: NativeMorePanelConfig
 
   // MARK: - 控件
 
@@ -46,6 +53,11 @@ final class MPVControlOverlay: UIView, UIGestureRecognizerDelegate {
   private let closeButton = UIButton(type: .system)
   private let titleLabel = UILabel()
   private let resolutionLabel = UILabel()
+  private let lockButton = UIButton(type: .system)
+  private let episodesButton = UIButton(type: .system)
+  private let moreButton = UIButton(type: .system)
+  private let unlockButton = UIButton(type: .system)
+  private var morePanel: NativeMorePanel?
   private let bottomBar = UIView()
   private let playPauseButton = UIButton(type: .system)
   private let currentTimeLabel: UILabel = {
@@ -78,6 +90,9 @@ final class MPVControlOverlay: UIView, UIGestureRecognizerDelegate {
   private var firstFrameAt: Date?
   private var lastStatusBarHidden: Bool?
   private var isScrubbing = false
+  /// 锁定播放控制（与 WebView 的 lockControls 同义）：锁住时控制条藏起、
+  /// 手势全停，只有中央的解锁按钮能解开。
+  private var isLocked = false
 
   private enum PanMode { case none, brightness, volume, seek }
   private var panMode: PanMode = .none
@@ -94,8 +109,9 @@ final class MPVControlOverlay: UIView, UIGestureRecognizerDelegate {
 
   private let rates: [Double] = [1, 1.25, 1.5, 2, 0.5, 0.75]
 
-  init(engine: any NativePlayerControlTarget, title: String?) {
+  init(engine: any NativePlayerControlTarget, title: String?, panelConfig: NativeMorePanelConfig) {
     self.engine = engine
+    self.panelConfig = panelConfig
     super.init(frame: .zero)
     backgroundColor = .clear
     setupViews(title: title)
@@ -112,12 +128,14 @@ final class MPVControlOverlay: UIView, UIGestureRecognizerDelegate {
     indicatorTimer?.invalidate()
   }
 
-  /// close() 时调：停掉定时器，免得覆盖层被移掉后还在跑。
+  /// close() 时调：停掉定时器，免得覆盖层被移掉后还在跑；面板在的话也拆掉。
   func teardown() {
     hideTimer?.invalidate()
     hideTimer = nil
     indicatorTimer?.invalidate()
     indicatorTimer = nil
+    morePanel?.removeFromSuperview()
+    morePanel = nil
   }
 
   // MARK: - 布局
@@ -168,6 +186,36 @@ final class MPVControlOverlay: UIView, UIGestureRecognizerDelegate {
     resolutionLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
     resolutionLabel.isHidden = true
     topBar.addSubview(resolutionLabel)
+
+    // 顶栏右侧（与 WebView 全屏控制栏右上角同一批）：锁定、选集、更多；
+    // 选集只有有选集面板的源才给（config.availablePanels），其余常给。
+    lockButton.setImage(UIImage(systemName: "lock"), for: .normal)
+    lockButton.tintColor = .white
+    lockButton.translatesAutoresizingMaskIntoConstraints = false
+    lockButton.addTarget(self, action: #selector(onLock), for: .touchUpInside)
+    lockButton.accessibilityLabel = "锁定播放控制"
+    episodesButton.setImage(UIImage(systemName: "list.bullet"), for: .normal)
+    episodesButton.tintColor = .white
+    episodesButton.translatesAutoresizingMaskIntoConstraints = false
+    episodesButton.addTarget(self, action: #selector(onEpisodes), for: .touchUpInside)
+    episodesButton.accessibilityLabel = "选集"
+    moreButton.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
+    moreButton.tintColor = .white
+    moreButton.translatesAutoresizingMaskIntoConstraints = false
+    moreButton.addTarget(self, action: #selector(onMore), for: .touchUpInside)
+    moreButton.accessibilityLabel = "更多播放选项"
+
+    // 锁住时的中央解锁按钮（控制条藏起后只有它能解开）。
+    unlockButton.setImage(UIImage(systemName: "lock.fill"), for: .normal)
+    unlockButton.tintColor = .white
+    unlockButton.backgroundColor = UIColor(white: 0, alpha: 0.55)
+    unlockButton.layer.cornerRadius = 33
+    unlockButton.clipsToBounds = true
+    unlockButton.translatesAutoresizingMaskIntoConstraints = false
+    unlockButton.addTarget(self, action: #selector(onUnlock), for: .touchUpInside)
+    unlockButton.accessibilityLabel = "解锁播放控制"
+    unlockButton.isHidden = true
+    addSubview(unlockButton)
 
     playPauseButton.setImage(UIImage(systemName: "pause.fill"), for: .normal)
     playPauseButton.tintColor = .white
@@ -240,6 +288,20 @@ final class MPVControlOverlay: UIView, UIGestureRecognizerDelegate {
     bottomStack.translatesAutoresizingMaskIntoConstraints = false
     bottomBar.addSubview(bottomStack)
 
+    // 顶栏右侧一排：锁定 + 选集（有才给）+ 更多 + 分辨率。
+    var rightItems: [UIView] = [lockButton]
+    if panelConfig.availablePanels.contains("episodes") {
+      rightItems.append(episodesButton)
+    }
+    rightItems.append(moreButton)
+    rightItems.append(resolutionLabel)
+    let rightStack = UIStackView(arrangedSubviews: rightItems)
+    rightStack.axis = .horizontal
+    rightStack.spacing = 4
+    rightStack.alignment = .center
+    rightStack.translatesAutoresizingMaskIntoConstraints = false
+    topBar.addSubview(rightStack)
+
     NSLayoutConstraint.activate([
       topBar.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor),
       topBar.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -253,11 +315,22 @@ final class MPVControlOverlay: UIView, UIGestureRecognizerDelegate {
 
       titleLabel.leadingAnchor.constraint(equalTo: closeButton.trailingAnchor, constant: 4),
       titleLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-      titleLabel.trailingAnchor.constraint(equalTo: resolutionLabel.leadingAnchor, constant: -8),
+      titleLabel.trailingAnchor.constraint(equalTo: rightStack.leadingAnchor, constant: -8),
 
-      resolutionLabel.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -12),
-      resolutionLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+      rightStack.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -8),
+      rightStack.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+      lockButton.widthAnchor.constraint(equalToConstant: 44),
+      lockButton.heightAnchor.constraint(equalToConstant: 44),
+      episodesButton.widthAnchor.constraint(equalToConstant: 44),
+      episodesButton.heightAnchor.constraint(equalToConstant: 44),
+      moreButton.widthAnchor.constraint(equalToConstant: 44),
+      moreButton.heightAnchor.constraint(equalToConstant: 44),
       resolutionLabel.heightAnchor.constraint(equalToConstant: 22),
+
+      unlockButton.centerXAnchor.constraint(equalTo: centerXAnchor),
+      unlockButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+      unlockButton.widthAnchor.constraint(equalToConstant: 66),
+      unlockButton.heightAnchor.constraint(equalToConstant: 66),
 
       bottomBar.leadingAnchor.constraint(equalTo: leadingAnchor),
       bottomBar.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -301,7 +374,12 @@ final class MPVControlOverlay: UIView, UIGestureRecognizerDelegate {
   }
 
   // 控制条区域的手势交给按钮和滑块；控制条藏起来时不拦（点哪里都显隐）。
+  // 锁住时只有中央解锁按钮能接手势，其余手势全停。
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    if isLocked {
+      let point = touch.location(in: self)
+      return !unlockButton.frame.contains(point)
+    }
     guard controlsVisible else { return true }
     let point = touch.location(in: self)
     if topBar.frame.contains(point) || bottomBar.frame.contains(point) { return false }
@@ -411,12 +489,54 @@ final class MPVControlOverlay: UIView, UIGestureRecognizerDelegate {
     engine?.userClose()
   }
 
+  @objc private func onLock() {
+    isLocked = true
+    lockButton.setImage(UIImage(systemName: "lock.fill"), for: .normal)
+    hideControls()
+    unlockButton.isHidden = false
+  }
+
+  @objc private func onUnlock() {
+    isLocked = false
+    lockButton.setImage(UIImage(systemName: "lock"), for: .normal)
+    unlockButton.isHidden = true
+    showControls()
+  }
+
+  @objc private func onEpisodes() {
+    engine?.requestAction("openPanel", "episodes")
+  }
+
+  @objc private func onMore() {
+    presentMorePanel()
+  }
+
+  private func presentMorePanel() {
+    guard morePanel == nil, let engine = engine else { return }
+    let state = lastState
+    let panel = NativeMorePanel(
+      config: panelConfig, engine: engine,
+      rate: state?.rate ?? 1, volume: state?.volume ?? 1, muted: state?.muted ?? false)
+    panel.onDidDismiss = { [weak self] in self?.morePanel = nil }
+    addSubview(panel)
+    NSLayoutConstraint.activate([
+      panel.topAnchor.constraint(equalTo: topAnchor),
+      panel.bottomAnchor.constraint(equalTo: bottomAnchor),
+      panel.leadingAnchor.constraint(equalTo: leadingAnchor),
+      panel.trailingAnchor.constraint(equalTo: trailingAnchor),
+    ])
+    morePanel = panel
+    panel.show()
+    pokeControls()
+  }
+
   @objc private func onSingleTap() {
+    guard !isLocked else { return }
     toggleBars()
   }
 
   @objc private func onDoubleTap() {
-    guard let state = lastState else { return }
+    guard !isLocked, let state = lastState else { return }
     if state.playing { engine?.pause() } else { engine?.play() }
     pokeControls()
   }
@@ -470,7 +590,7 @@ final class MPVControlOverlay: UIView, UIGestureRecognizerDelegate {
   // MARK: - 手势（竖滑亮度/音量、横滑快进/快退）
 
   @objc private func onPan(_ gesture: UIPanGestureRecognizer) {
-    guard let state = lastState else { return }
+    guard let state = lastState, !isLocked else { return }
     let point = gesture.location(in: self)
     switch gesture.state {
     case .began:

@@ -16,10 +16,10 @@ import PlaybackLock from "./PlaybackLock";
 import { registerBackHandler } from "../back";
 import { useVerticalSwipe } from './useVerticalSwipe';
 import type { PreparedMedia } from "../plugins/client";
-import { closeNativePlayer, clearLocalNativePlayback, isLocalNativePlayback, nativePlayerState, onNativePlayerClosed, onNativePlayerEnded, onNativePlayerError, onNativePlayerLog, onNativePlayerTime, openNativePlayer, type NativePlayerState } from "../plugins/nativePlayer";
+import { closeNativePlayer, clearLocalNativePlayback, isLocalNativePlayback, nativePlayerState, onNativePlayerAction, onNativePlayerClosed, onNativePlayerEnded, onNativePlayerError, onNativePlayerLog, onNativePlayerTime, openNativePlayer, type NativePlayerState } from "../plugins/nativePlayer";
 import DownloadManager from "../plugins/DownloadManager";
 import { openInSenPlayer } from "../senplayer";
-import { playbackEngineFallbackChain, playbackEngineLabel, playbackEngineOptionLabel, type PlaybackEngine } from "../plugins/playbackEngine";
+import { isPlaybackEngine, playbackEngineFallbackChain, playbackEngineLabel, playbackEngineOptionLabel, type PlaybackEngine } from "../plugins/playbackEngine";
 import { IMore, IHeart, IHeartF, IPip, IBack, IBoltF, IChevR, IChevronDown, IChevronUp, IClose, ICommentF, ICompress, IDownload, IInfo, IList, ILockF, IPauseF, IPlayF, IRotate, ISearch, ISettings, IVol, IVolMute } from "../icons";
 
 export type PlayerPanel = "detail" | "episodes" | "comments" | "playback";
@@ -48,7 +48,16 @@ export default function Feed({media, position, active=true, preparing=false, err
   const store=useStore(), {muted,setMuted,volume,setVolume,playbackEngine,setPlaybackEngine,mpvHardwareAcceleration,setMpvHardwareAcceleration,pictureMode,setPictureMode}=store;
   const activeRef = useRef(active); activeRef.current = active;
   const onBackRef = useRef(onBack); onBackRef.current = onBack;
+  /* 原生更多面板的动作 handler（deps [] 的 listener effect）读最新的
+     panels/openNative/openSenPlayer/startDownload：直接闭包会钉在首
+     次渲染的值上（切集后面板、地址都旧了），走 ref 与 onBackRef 同路。 */
+  const panelsRef = useRef(panels); panelsRef.current = panels;
   const isDesktop=!isMobile, preview=mode==="preview";
+  /* 是否会走自动开原生（与下面自动开原生的 effect 条件一致）：点选集
+     后直接进原生、不先过 WebView——内嵌 autoPlay 与 playIntent 续播
+     都按它关；原生正在打开的窗口期（nativePending）里内嵌控制层也藏起。 */
+  const autoNative = platform === "ios" && !preview && active && playbackEngine !== "webview";
+  const [nativePending, setNativePending] = useState(false);
   const boxRef=useRef<HTMLDivElement>(null), videoRef=useRef<VideoHandle>(null);
   const lastWheel=useRef(0);
   const playKey=media ? `${media.sessionId}:${media.version}` : "pending", playUrl=media?.url;
@@ -88,7 +97,7 @@ export default function Feed({media, position, active=true, preparing=false, err
     if (!active) resumeAfterOverlay.current = !paused;
     else if (resumeAfterOverlay.current) { resumeAfterOverlay.current = false; videoRef.current?.play(); }
   }, [active]);
-  useEffect(() => { if (playIntent && active) videoRef.current?.play(); }, [playIntent]);
+  useEffect(() => { if (playIntent && active && !autoNative) videoRef.current?.play(); }, [playIntent, autoNative]);
   useEffect(() => { if (seekTo !== undefined && Number.isFinite(seekTo)) videoRef.current?.seek(seekTo); }, [seekTo]);
   useEffect(() => { setPanel(null); if (active) store.setClean(false); wake(); }, [mode]);
   /* 续播：拿到时长后再 seek 一次（只对进入时那一条生效） */
@@ -374,6 +383,7 @@ export default function Feed({media, position, active=true, preparing=false, err
       toast(error instanceof Error ? error.message : "打开 SenPlayer 失败");
     }
   };
+  const openSenPlayerRef = useRef(openSenPlayer); openSenPlayerRef.current = openSenPlayer;
 
   /* 资源下载（更多播放选项 / 影片信息 / 播放器上的“下载”按钮）：经回环地址取流存到
      文稿/Downloads，直链文件直接存，HLS 拼分片；直播只存当前窗口的片段。
@@ -455,6 +465,7 @@ export default function Feed({media, position, active=true, preparing=false, err
       setDlActive(false);
     }
   };
+  const startDownloadRef = useRef(startDownload); startDownloadRef.current = startDownload;
 
 
   const go=(delta:number)=>{ if(!active || controlsLocked || panel) return; if(preview) delta>0 ? onNext?.() : onPrevious?.(); else delta>0 ? onNextEpisode?.() : onPreviousEpisode?.(); };
@@ -547,10 +558,12 @@ export default function Feed({media, position, active=true, preparing=false, err
       onNativePlayerTime((e) => { nativePosition.current = e.position; setTime(e.position); nativeCallbacks.current.onPosition(e.position, e.duration); }),
       onNativePlayerEnded((e) => { nativePosition.current = e.position; nativeCallbacks.current.onEnded?.(); }),
       onNativePlayerError((e) => {
+        setNativePending(false);
         if (isLocalNativePlayback()) { clearLocalNativePlayback(); toast(e.message || "本地文件播放失败"); return; }
         toast(e.message || "原生播放失败，已回落 WebView"); fallbackToWebView(nativePosition.current);
       }),
       onNativePlayerClosed((e) => {
+        setNativePending(false);
         finishMpvDiag();
         if (isLocalNativePlayback()) { clearLocalNativePlayback(); return; }
         // 退出原生就是关掉该集（v0.0.150，用户要求）：不再回落 WebView，
@@ -567,39 +580,106 @@ export default function Feed({media, position, active=true, preparing=false, err
     ]).then((u) => { if (live) listeners = u; else u.forEach((l) => void l.unregister()); });
     return () => { live = false; listeners.forEach((l) => void l.unregister()); };
   }, []);
-  const openNative = async (startPosition?: number) => {
-    if (!media || platform !== "ios") return;
-    const chain = playbackEngineFallbackChain(playbackEngine, media.format);
+  /* 原生播放打开：成功返回 true，全链都打不开返回 false（调用方据此决定
+     是否回落内嵌继续播）。engineOverride 供原生更多面板里切内核时用：
+     store 的 playbackEngine 是 React 状态，同一 tick 里刚 set 完读到的
+     还是旧值，所以切内核时把新值直接传进来，不读闭包里的旧值。 */
+  const openNative = async (startPosition?: number, engineOverride?: PlaybackEngine): Promise<boolean> => {
+    if (!media || platform !== "ios") return false;
+    const chain = playbackEngineFallbackChain(engineOverride ?? playbackEngine, media.format);
     let lastError = "";
     for (const engine of chain) {
       try {
-        await openNativePlayer({ engine, url: media.url, sessionId: media.sessionId, position: startPosition ?? time, rate, volume, muted, title, hardwareAcceleration: mpvHardwareAcceleration });
+        await openNativePlayer({ engine, url: media.url, sessionId: media.sessionId, position: startPosition ?? time, rate, volume, muted, title, hardwareAcceleration: mpvHardwareAcceleration, pictureMode, playbackEngine: engineOverride ?? playbackEngine, panels: Object.keys(panels) });
         videoRef.current?.pause();
         // 诊断（v0.0.138）：写清到底哪个引擎打开了，免得轮询没输出时分不清
         // 是 mpv 没打开（回落到别的引擎）还是 mpv 打开了但诊断没出来。
         void invoke("debug_log", { msg: `[diag] native player opened, engine=${engine}` }).catch(() => {});
         if (engine === "mpv") startMpvDiagPoll();
-        return;
+        return true;
       } catch (error) {
         lastError = error instanceof Error ? error.message : String(error);
       }
     }
     toast(lastError || "原生播放器不可用");
+    return false;
   };
-  /* 点选集直接用所选内核（v0.0.147）：详情页（非首页预览）上，每条新选集
-     一就绪、所选内核不是 webview 时直接开原生；首页预览卡片不受影响，
-     仍内嵌 WebView。原生打不开时 openNative 自己 toast，内嵌继续播；
-     关掉原生后直接退出该集（v0.0.150：不再回落内嵌，点 × 就是关掉这集）；
-     同一 playKey 只自动开一次；中途把引擎从 webview 切过来也不追开，
-     当前这集用手动“原生播放”。 */
+  const openNativeRef = useRef(openNative); openNativeRef.current = openNative;
+  /* 点选集直接进原生（v0.0.147 起自动开原生，本次改成不先过 WebView）：
+     详情页（非首页预览）上，每条新选集一就绪、所选内核不是 webview 时
+     直接开原生；开原生之前内嵌不自动播（autoPlay 按 autoNative 关掉，
+     nativePending 窗口期里内嵌控制层也藏起），原生盖住全屏后不再看到
+     WebView 播放界面；首页预览卡片不受影响，仍内嵌 WebView。原生打不开
+     时 openNative 自己 toast，内嵌接着播；关掉原生后直接退出该集
+     （v0.0.150：不再回落内嵌，点 × 就是关掉这集）；同一 playKey 只自动
+     开一次；中途把引擎从 webview 切过来也不追开，当前这集用手动“原生播放”。 */
   const autoNativeKeyRef = useRef("");
   useEffect(() => {
     if (!media || !active || platform !== "ios" || preview) return;
     if (autoNativeKeyRef.current === playKey) return;
     autoNativeKeyRef.current = playKey;
     if (playbackEngine === "webview") return;
-    void openNative(position);
+    setNativePending(true);
+    void (async () => {
+      const opened = await openNative(position);
+      setNativePending(false);
+      if (!opened) videoRef.current?.play();
+    })();
   }, [playKey, active, preview, playbackEngine]);
+  /* 原生更多面板里需要前端办的事（见 nativePlayer.ts 的
+     NativePlayerActionEvent）：切内核、硬件加速开关、SenPlayer、下载、
+     打开前端面板。单独一个 effect：handler 要用 openNative，它在上面
+     那个 effect 下面定义；且 handler 经 ref 读最新值（panels、
+     openNative、openSenPlayer、startDownload 都会随选集变，deps []
+     的闭包会钉在首次渲染上）。切内核时先记新值再开新引擎：openNative
+     靠 engineOverride 入参，不等 store 的 React 状态更新。 */
+  useEffect(() => {
+    if (platform !== "ios") return;
+    let listener: { unregister: () => Promise<void> } | null = null;
+    let live = true;
+    void onNativePlayerAction(async (e) => {
+      const value = e.value ?? "";
+      switch (e.action) {
+        case "engine": {
+          if (!isPlaybackEngine(value)) return;
+          setPlaybackEngine(value);
+          if (value === "webview") {
+            // 回落内嵌：静默关掉原生（不发 .closed、不退出该集），内嵌接着播。
+            await closeNativePlayer().catch(() => {});
+            fallbackToWebView(nativePosition.current);
+            return;
+          }
+          setNativePending(true);
+          const opened = await openNativeRef.current(nativePosition.current, value);
+          setNativePending(false);
+          if (!opened) fallbackToWebView(nativePosition.current);
+          return;
+        }
+        case "hardwareAcceleration": {
+          setMpvHardwareAcceleration(value === "true");
+          return;
+        }
+        case "senplayer": {
+          void openSenPlayerRef.current();
+          return;
+        }
+        case "download": {
+          void startDownloadRef.current();
+          return;
+        }
+        case "openPanel": {
+          // 静默关掉原生（不发 .closed、不退出该集），打开前端对应面板；
+          // 没有的面板不响应。选了集就走自动开原生直接回原生播放。
+          const panel = value as SurfacePanel;
+          if (panel !== "info" && panel !== "downloads" && !panelsRef.current[panel as PlayerPanel]) return;
+          await closeNativePlayer().catch(() => {});
+          setPanel(panel);
+          return;
+        }
+      }
+    }).then((u) => { if (live) listener = u; else void u.unregister(); });
+    return () => { live = false; void listener?.unregister(); };
+  }, []);
   useEffect(() => () => { stopMpvDiagPoll(); void closeNativePlayer().catch(() => {}); }, []);
   useEffect(()=>{setTime(position);setDuration(0);setErr("");setZoom({scale:1,x:0,y:0,gesturing:false});},[playKey]);
   useEffect(()=>()=>{clearTapTimer();if(activeRef.current){store.setClean(false);store.setFs(false);void setMobileOrientation(false).catch(()=>{});}},[]);
@@ -1043,7 +1123,7 @@ export default function Feed({media, position, active=true, preparing=false, err
                       ref={videoRef}
                       media={media!} position={position}
                       poster={fs ? undefined : posterUrl}
-                      autoPlay
+                      autoPlay={!autoNative}
                       active={active}
                       
                       muted={muted}
@@ -1092,7 +1172,7 @@ export default function Feed({media, position, active=true, preparing=false, err
                       位置同样在标题栏下方（顶边 + 安全区 + 96px），左右按横向
                       安全区留白。显隐跟控制条同显同隐，起播/切集后的 3 秒窗口
                       内也短暂显示一次。 */}
-                  {platform === "ios" && !preview && playUrl && vsize.w > 0 && vsize.h > 0 && detailBadgesVisible && (
+                  {platform === "ios" && !preview && playUrl && vsize.w > 0 && vsize.h > 0 && detailBadgesVisible && !nativePending && (
                     <div className="absolute inset-x-0 z-20 pointer-events-none" style={{ top: "calc(var(--sat, 0px) + 96px)" }}>
                       {vpLandscape ? (
                         <div className="flex flex-col items-end gap-2" style={{ paddingRight: "var(--sar, 12px)" }}>
@@ -1186,7 +1266,7 @@ export default function Feed({media, position, active=true, preparing=false, err
                   )}
 
                   {/* 暂停 / 缓冲 / 报错恢复 */}
-                  {paused && !err && (
+                  {paused && !err && !nativePending && (
                     <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
                       <button aria-label="播放" onClick={()=>videoRef.current?.play()} className="pointer-events-auto w-[66px] h-[66px] rounded-full flex items-center justify-center backdrop-blur-md"
                         style={{ background: "rgba(0,0,0,.55)", boxShadow: "inset 0 0 0 1px rgba(255,255,255,.12)" }}>
@@ -1233,7 +1313,7 @@ export default function Feed({media, position, active=true, preparing=false, err
                   )}
 
                   {/* 移动端：沉浸全屏控制栏（清屏 clean 模式下隐藏，单击屏幕可呼出/隐藏） */}
-                  {!isDesktop && fs && !clean && !controlsLocked && (
+                  {!isDesktop && fs && !clean && !controlsLocked && !nativePending && (
                     <>
                       <div className="absolute right-4 z-40 flex items-center gap-2"
                         style={{ top: vpLandscape ? 14 : "calc(var(--sat, 0px) + 8px)" }}>

@@ -36,6 +36,43 @@ final class AVPlayerEngine: NSObject, NativePlayerEngine {
   private var volume: Double = 1
   private var muted = false
   private var engineName = "avplayer"
+  /// 更多面板用的静态配置（open() 里按前端发来的值存）：画面设置、前端
+  /// store 里选中的播放内核、硬件加速开关值、有选集/画质与线路/评论面板的源。
+  private var pictureMode = "fit"
+  private var playbackEngine = "auto"
+  private var hardwareAcceleration = true
+  private var availablePanels: Set<String> = []
+  private var morePanel: NativeMorePanel?
+  /// 插件主动关（切内核、卸载清理）时置位：Done 是唯一的用户关闭口子，
+  /// .closed 只从 viewDidDisappear 里发；不抑制的话切内核时旧引擎的
+  /// dismiss 会误触发 .closed，前端以为用户点了 ×、直接退出该集。
+  private var suppressClosed = false
+
+  /// “更多播放选项”按钮（contentOverlayView 右上角，分辨率角标下面）。
+  private let moreButton: UIButton = {
+    let button = UIButton(type: .system)
+    button.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
+    button.tintColor = .white
+    button.backgroundColor = UIColor(white: 0, alpha: 0.55)
+    button.layer.cornerRadius = 22
+    button.clipsToBounds = true
+    button.translatesAutoresizingMaskIntoConstraints = false
+    button.accessibilityLabel = "更多播放选项"
+    return button
+  }()
+
+  /// “选集”按钮（与更多并排；只有有选集面板的源才给）。
+  private let episodesButton: UIButton = {
+    let button = UIButton(type: .system)
+    button.setImage(UIImage(systemName: "list.bullet"), for: .normal)
+    button.tintColor = .white
+    button.backgroundColor = UIColor(white: 0, alpha: 0.55)
+    button.layer.cornerRadius = 22
+    button.clipsToBounds = true
+    button.translatesAutoresizingMaskIntoConstraints = false
+    button.accessibilityLabel = "选集"
+    return button
+  }()
 
   /// 当前视频的原始分辨率（AVPlayerItem.presentationSize）；视频轨
   /// 没加载出来时为 .zero，覆盖层与 state 按 0 处理为不显示。
@@ -80,12 +117,17 @@ final class AVPlayerEngine: NSObject, NativePlayerEngine {
   func open(
     url: URL, position: Double, rate: Double, volume: Double, muted: Bool, title: String?,
     hardwareAcceleration: Bool,
+    pictureMode: String, playbackEngine: String, panels: [String],
     present: @escaping (UIViewController) -> Void,
     completion: @escaping (Result<NativePlayerState, Error>) -> Void
   ) {
     self.rate = rate
     self.volume = volume
     self.muted = muted
+    self.pictureMode = pictureMode
+    self.playbackEngine = playbackEngine
+    self.hardwareAcceleration = hardwareAcceleration
+    self.availablePanels = Set(panels)
     // title 在 AVPlayerViewController 上没有展示位，忽略（不影响播放）。
     // AVPlayer 没有硬解开关：永远用 VideoToolbox 硬解 H.264/HEVC，
     // 不支持的格式直接播不了——hardwareAcceleration 在此忽略。
@@ -143,8 +185,12 @@ final class AVPlayerEngine: NSObject, NativePlayerEngine {
     controller.player = player
     controller.modalPresentationStyle = .fullScreen
     controller.onDismiss = { [weak self] in
-      self?.eventHandler?(.closed)
+      guard let self = self, !self.suppressClosed else { return }
+      self.eventHandler?(.closed)
     }
+    // 画面设置（WebView 更多播放选项里当前值）：AVPlayer 只有 videoGravity
+    // 三档，没有定死 16:9 / 4:3 的口子，面板里也不给这两档。
+    controller.videoGravity = Self.videoGravity(for: pictureMode)
     self.controller = controller
     // 分辨率角标放在 AVPlayerViewController 的 contentOverlayView 右上角下方：
     // 顶部系统控制条之下、视频之上；起播显示 3 秒后自动消失。
@@ -157,6 +203,29 @@ final class AVPlayerEngine: NSObject, NativePlayerEngine {
         resolutionLabel.trailingAnchor.constraint(
           equalTo: overlay.trailingAnchor, constant: -12),
       ])
+    }
+    // “更多播放选项”与“选集”按钮（与 WebView 全屏控制栏右上角同一批，
+    // 见 NativeMorePanel）：分辨率角标下面；系统控制条之外，
+    // contentOverlayView 一直能点。选集只有有选集面板的源才给。
+    if moreButton.superview == nil, let overlay = controller.contentOverlayView {
+      moreButton.addTarget(self, action: #selector(onMore), for: .touchUpInside)
+      overlay.addSubview(moreButton)
+      NSLayoutConstraint.activate([
+        moreButton.topAnchor.constraint(equalTo: overlay.topAnchor, constant: 106),
+        moreButton.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -12),
+        moreButton.widthAnchor.constraint(equalToConstant: 44),
+        moreButton.heightAnchor.constraint(equalToConstant: 44),
+      ])
+      if availablePanels.contains("episodes") {
+        episodesButton.addTarget(self, action: #selector(onEpisodes), for: .touchUpInside)
+        overlay.addSubview(episodesButton)
+        NSLayoutConstraint.activate([
+          episodesButton.topAnchor.constraint(equalTo: overlay.topAnchor, constant: 106),
+          episodesButton.trailingAnchor.constraint(equalTo: moreButton.leadingAnchor, constant: -8),
+          episodesButton.widthAnchor.constraint(equalToConstant: 44),
+          episodesButton.heightAnchor.constraint(equalToConstant: 44),
+        ])
+      }
     }
     resolutionHideTimer?.invalidate()
     resolutionHideTimer = nil
@@ -236,7 +305,67 @@ final class AVPlayerEngine: NSObject, NativePlayerEngine {
     player?.isMuted = muted
   }
 
-  func close() {
+  /// 画面设置（与 WebView 更多播放选项同一批值）：AVPlayer 只有
+  /// videoGravity 三档——适应 .resizeAspect、拉伸 .resize、铺满
+  /// .resizeAspectFill；没有定死 16:9 / 4:3 的口子，面板里也不给这两档。
+  private static func videoGravity(for mode: String) -> AVLayerVideoGravity {
+    switch mode {
+    case "stretch": return .resize
+    case "fill": return .resizeAspectFill
+    default: return .resizeAspect
+    }
+  }
+
+  func setPictureMode(_ mode: String) {
+    pictureMode = mode
+    controller?.videoGravity = Self.videoGravity(for: mode)
+  }
+
+  /// 更多面板里需要前端办的事：原样发 "native-player-action" 事件，
+  /// 前端在 Feed 里接住办（切内核、硬件加速开关、SenPlayer、下载、
+  /// 打开前端面板）。
+  func requestAction(_ action: String, _ value: String?) {
+    eventHandler?(.action(action, value))
+  }
+
+  /// 面板里“退出播放”调：与点 Done 同路——dismiss 后 viewDidDisappear
+  /// 里发 .closed（suppressClosed 只在插件主动 close 时置位，用户点的
+  /// 不抑制）。
+  func userClose() {
+    controller?.dismiss(animated: true, completion: nil)
+  }
+
+  @objc private func onMore() {
+    presentMorePanel()
+  }
+
+  @objc private func onEpisodes() {
+    requestAction("openPanel", "episodes")
+  }
+
+  private func presentMorePanel() {
+    guard let controller = controller, morePanel == nil else { return }
+    let panel = NativeMorePanel(
+      config: NativeMorePanelConfig(
+        engineName: "avplayer", playbackEngine: playbackEngine, pictureMode: pictureMode,
+        hardwareAcceleration: hardwareAcceleration, supportsFixedAspect: false,
+        availablePanels: availablePanels),
+      engine: self,
+      rate: rate, volume: volume, muted: muted)
+    panel.onDidDismiss = { [weak self] in self?.morePanel = nil }
+    panel.translatesAutoresizingMaskIntoConstraints = false
+    controller.view.addSubview(panel)
+    NSLayoutConstraint.activate([
+      panel.topAnchor.constraint(equalTo: controller.view.topAnchor),
+      panel.bottomAnchor.constraint(equalTo: controller.view.bottomAnchor),
+      panel.leadingAnchor.constraint(equalTo: controller.view.leadingAnchor),
+      panel.trailingAnchor.constraint(equalTo: controller.view.trailingAnchor),
+    ])
+    morePanel = panel
+    panel.show()
+  }
+
+  func close(completion: (() -> Void)? = nil) {
     resolutionHideTimer?.invalidate()
     resolutionHideTimer = nil
     if let observer = timeObserver {
@@ -247,9 +376,26 @@ final class AVPlayerEngine: NSObject, NativePlayerEngine {
     statusObservation = nil
     NotificationCenter.default.removeObserver(self)
     player?.pause()
-    controller?.dismiss(animated: true, completion: nil)
+    morePanel?.removeFromSuperview()
+    morePanel = nil
+    // 插件主动关（切内核、卸载清理）不发 .closed：Done 是唯一的用户关闭
+    // 口子，.closed 只从 viewDidDisappear 里发；不抑制的话切内核时旧引擎
+    // 的 dismiss 会误触发 .closed，前端以为用户点了 ×、直接退出该集。
+    suppressClosed = true
+    // 容器已不在时 completion 直接跑：插件切内核时先关旧引擎再开新引擎，
+    // 关的那步没容器（打开失败半路）也不能把新引擎的 open 挂住。
+    if let controller = controller {
+      controller.dismiss(animated: true, completion: completion)
+    } else {
+      completion?()
+    }
     controller = nil
     playerItem = nil
     player = nil
   }
 }
+
+// 方法已满足 NativePlayerControlTarget（play/pause/seek/setRate/
+// setVolume/userClose/setPictureMode/requestAction），只声明 conformance，
+// 让 NativeMorePanel 能以协议类型持有它。
+extension AVPlayerEngine: NativePlayerControlTarget {}

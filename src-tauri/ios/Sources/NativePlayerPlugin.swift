@@ -33,11 +33,24 @@ struct NativePlayerOpenArgs: Decodable {
   /// mpv 硬件加速（v0.0.146）：true = videotoolbox-copy，false = 软解；
   /// 缺省 true（旧前端没发这个键时默认硬解）。其它引擎忽略。
   var hardwareAcceleration: Bool?
+  /// 画面设置（WebView 更多播放选项里当前值，fit/stretch/fill/16:9/4:3）：
+  /// 原生打开时直接按它铺画面；缺省 fit。mpv 另支持 16:9 / 4:3 定死比例，
+  /// AVPlayer / AetherEngine 只有适应 / 拉伸 / 铺满（videoGravity）。
+  var pictureMode: String?
+  /// 前端 store 里选中的播放内核（auto 时为 "auto"，与实际打开的 engine
+  /// 不同）：原生更多面板里“播放内核”一段默认选它；缺省 auto。
+  var playbackEngine: String?
+  /// 前端有的面板键（episodes/playback/comments/detail 等，见 Feed 的
+  /// panels）：原生更多面板只给有的那几个快捷入口；缺省空。
+  var panels: [String]?
 
   enum CodingKeys: String, CodingKey {
     case engine, url, position, rate, volume, muted, title
     case sessionId = "session_id"
     case hardwareAcceleration = "hardware_acceleration"
+    case pictureMode = "picture_mode"
+    case playbackEngine = "playback_engine"
+    case panels
   }
 }
 
@@ -124,12 +137,22 @@ struct NativePlayerLogEvent: Encodable {
   var message: String
 }
 
+/// 原生更多面板里需要前端办的事（见前端 nativePlayer.ts 的
+/// NativePlayerActionEvent）：action 取值见那里的注释；value 缺省为空。
+struct NativePlayerActionEvent: Encodable {
+  var engine: String
+  var sessionId: String
+  var action: String
+  var value: String?
+}
+
 enum NativePlayerEvent {
   case time(position: Double, duration: Double, videoSize: CGSize)
   case ended
   case error(String)
   case closed
   case log(String)
+  case action(String, String?)
 }
 
 // MARK: - 统一引擎协议：四个引擎都实现它，插件只认这个接口
@@ -142,6 +165,7 @@ protocol NativePlayerEngine: AnyObject {
   func open(
     url: URL, position: Double, rate: Double, volume: Double, muted: Bool, title: String?,
     hardwareAcceleration: Bool,
+    pictureMode: String, playbackEngine: String, panels: [String],
     present: @escaping (UIViewController) -> Void,
     completion: @escaping (Result<NativePlayerState, Error>) -> Void
   )
@@ -150,7 +174,10 @@ protocol NativePlayerEngine: AnyObject {
   func seek(to position: Double)
   func setRate(_ rate: Double)
   func setVolume(_ volume: Double, muted: Bool)
-  func close()
+  /// 拆播放器、dismiss 容器；completion 在 dismiss 动画跑完后跑（容器
+  /// 已不在时直接跑）。插件切内核时靠它先拆旧引擎再开新引擎，present
+  /// 才不会撞上 dismiss 转场；其余调用方不传 completion，行为与以前一样。
+  func close(completion: (() -> Void)? = nil)
 }
 
 struct NativePlayerUnavailableError: LocalizedError {
@@ -220,6 +247,13 @@ class NativePlayerPlugin: Plugin {
           "native-player-log",
           data: NativePlayerLogEvent(
             engine: engineName, sessionId: sessionId, message: message))
+      case .action(let action, let value):
+        // 只转发、不结束播放：前端接住后办（切内核、开面板、跳 SenPlayer…），
+        // 原生容器本身不动，等前端调 open/close 再动。
+        try trigger(
+          "native-player-action",
+          data: NativePlayerActionEvent(
+            engine: engineName, sessionId: sessionId, action: action, value: value))
       }
     } catch {
       // 事件发不出去不影响播放本身；播放状态仍可由 state 命令查询。
@@ -256,27 +290,39 @@ class NativePlayerPlugin: Plugin {
       return
     }
     DispatchQueue.main.async {
-      self.engine?.close()
-      self.engine = next
-      self.engineName = args.engine
-      self.sessionId = args.sessionId
-      self.lastPosition = args.position
-      self.lastDuration = 0
-      next.eventHandler = { [weak self] event in self?.forwardEvent(event) }
-      next.open(
-        url: url, position: args.position, rate: args.rate, volume: args.volume,
-        muted: args.muted, title: args.title, hardwareAcceleration: args.hardwareAcceleration ?? true,
-        present: { [weak self] viewController in self?.present(viewController) }
-      ) { result in
-        switch result {
-        case .success(let state):
-          self.lastPosition = state.position
-          self.lastDuration = state.duration
-          invoke.resolve(state)
-        case .failure(let error):
-          self.engine = nil
-          invoke.reject(error.localizedDescription)
+      // 切内核时先把旧引擎的容器拆干净（dismiss 动画跑完）再开新引擎：
+      // present 正撞上 dismiss 转场会被 UIKit 直接丢掉，新容器弹不出来。
+      // 没旧引擎时直接开。
+      let openNext = { [weak self] in
+        guard let self = self else { return }
+        self.engine = next
+        self.engineName = args.engine
+        self.sessionId = args.sessionId
+        self.lastPosition = args.position
+        self.lastDuration = 0
+        next.eventHandler = { [weak self] event in self?.forwardEvent(event) }
+        next.open(
+          url: url, position: args.position, rate: args.rate, volume: args.volume,
+          muted: args.muted, title: args.title, hardwareAcceleration: args.hardwareAcceleration ?? true,
+          pictureMode: args.pictureMode ?? "fit", playbackEngine: args.playbackEngine ?? "auto",
+          panels: args.panels ?? [],
+          present: { [weak self] viewController in self?.present(viewController) }
+        ) { result in
+          switch result {
+          case .success(let state):
+            self.lastPosition = state.position
+            self.lastDuration = state.duration
+            invoke.resolve(state)
+          case .failure(let error):
+            self.engine = nil
+            invoke.reject(error.localizedDescription)
+          }
         }
+      }
+      if let old = self.engine {
+        old.close(completion: openNext)
+      } else {
+        openNext()
       }
     }
   }

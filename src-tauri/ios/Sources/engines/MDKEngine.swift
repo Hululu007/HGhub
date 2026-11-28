@@ -47,12 +47,13 @@ final class MDKEngine: NSObject, NativePlayerEngine {
   func open(
     url: URL, position: Double, rate: Double, volume: Double, muted: Bool, title: String?,
     hardwareAcceleration: Bool,
+    pictureMode: String, playbackEngine: String, panels: [String],
     present: @escaping (UIViewController) -> Void,
     completion: @escaping (Result<NativePlayerState, Error>) -> Void
   ) {
     // MDK 不走倍速/静音参数做首帧控制：rate/volume 在 open 后由前端
     // 的 setRate/setVolume 命令再调；这里只保证起播位置正确。
-    _ = (rate, volume, muted, title, hardwareAcceleration)
+    _ = (rate, volume, muted, title, hardwareAcceleration, pictureMode, playbackEngine, panels)
     let player = Player()
     // iOS 解码器顺序：先 VideoToolbox 硬解，缺失时回落 FFmpeg 软解，
     // AV1 再回落 dav1d（需链接 dav1d.framework 才生效）。
@@ -106,12 +107,18 @@ final class MDKEngine: NSObject, NativePlayerEngine {
     player?.setVolume(muted ? 0 : Float(volume))
   }
 
-  func close() {
+  func close(completion: (() -> Void)? = nil) {
     timer?.invalidate()
     timer = nil
     player?.stop()
     player = nil
-    container?.dismiss(animated: true, completion: nil)
+    // 容器已不在时 completion 直接跑：插件切内核时先关旧引擎再开新引擎，
+    // 关的那步没容器（打开失败半路）也不能把新引擎的 open 挂住。
+    if let container = container {
+      container.dismiss(animated: true, completion: completion)
+    } else {
+      completion?()
+    }
     container = nil
   }
 }
@@ -135,10 +142,11 @@ final class MDKEngine: NSObject, NativePlayerEngine {
   func open(
     url: URL, position: Double, rate: Double, volume: Double, muted: Bool, title: String?,
     hardwareAcceleration: Bool,
+    pictureMode: String, playbackEngine: String, panels: [String],
     present: @escaping (UIViewController) -> Void,
     completion: @escaping (Result<NativePlayerState, Error>) -> Void
   ) {
-    _ = (url, position, rate, volume, muted, title, present, hardwareAcceleration)
+    _ = (url, position, rate, volume, muted, title, present, hardwareAcceleration, pictureMode, playbackEngine, panels)
     completion(
       .failure(
         NativePlayerUnavailableError(message:
@@ -151,7 +159,7 @@ final class MDKEngine: NSObject, NativePlayerEngine {
   func seek(to position: Double) {}
   func setRate(_ rate: Double) {}
   func setVolume(_ volume: Double, muted: Bool) {}
-  func close() {}
+  func close(completion: (() -> Void)? = nil) { completion?() }
 }
 
 #endif

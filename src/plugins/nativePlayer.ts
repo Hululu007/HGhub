@@ -28,6 +28,16 @@ export interface NativePlayerOpenOptions {
   title?: string;
   /** mpv 硬件加速（v0.0.146）：true = videotoolbox-copy，false = 软解；其它引擎忽略。 */
   hardwareAcceleration?: boolean;
+  /** 画面设置（WebView 更多播放选项里当前值）：原生打开时直接按它铺画面，
+   * 面板里改了也按它走；mpv 另支持 16:9 / 4:3 定死比例，AVPlayer /
+   * AetherEngine 只有适应 / 拉伸 / 铺满（videoGravity，没有定死比例的口子）。 */
+  pictureMode?: string;
+  /** 前端 store 里选中的播放内核（auto 时为 "auto"，与实际打开的 engine
+   * 不同）：原生更多面板里“播放内核”一段默认选它。 */
+  playbackEngine?: string;
+  /** 前端有的面板键（episodes/playback/comments/detail 等）：原生更多
+   * 面板只给有的那几个快捷入口。 */
+  panels?: string[];
 }
 
 export interface NativePlayerState {
@@ -87,6 +97,22 @@ export interface NativePlayerLogEvent {
   message: string;
 }
 
+/** 原生更多面板里需要前端办的事（原生侧没有这些数据/界面）：Swift 侧
+ * 发 "native-player-action" 事件，前端在 Feed 里接住办。action 取值：
+ * "engine"（value = webview/avplayer/mpv/aether/auto，切内核；webview
+ * 是回落内嵌）、"hardwareAcceleration"（value = "true"/"false"，写 store，
+ * 下次原生播放生效）、"senplayer"（跳 SenPlayer）、"download"（下载当前
+ * 视频）、"openPanel"（value = episodes/info/detail/playback/comments/
+ * downloads，静默关掉原生、打开前端对应面板）。面板里的“退出播放”不走
+ * 这里：直接调 engine.userClose()，与点 ×/Done 同路，发 .closed、
+ * 前端退出该集。 */
+export interface NativePlayerActionEvent {
+  engine: string;
+  sessionId: string;
+  action: string;
+  value?: string;
+}
+
 /** 只有 iOS 才有原生播放器桥；其它平台 invoke 会直接报“不支持”。 */
 export function isNativePlayerAvailable(): boolean {
   return platform === "ios";
@@ -119,6 +145,9 @@ export function openNativePlayer(options: NativePlayerOpenOptions): Promise<Nati
     muted: options.muted ?? false,
     title: options.title,
     hardwareAcceleration: options.hardwareAcceleration ?? true,
+    pictureMode: options.pictureMode ?? "fit",
+    playbackEngine: options.playbackEngine ?? "auto",
+    panels: options.panels ?? [],
   });
 }
 
@@ -168,4 +197,8 @@ export function onNativePlayerClosed(cb: (event: NativePlayerClosedEvent) => voi
 
 export function onNativePlayerLog(cb: (event: NativePlayerLogEvent) => void): Promise<PluginListener> {
   return addPluginListener<NativePlayerLogEvent>("native-player", "native-player-log", cb);
+}
+
+export function onNativePlayerAction(cb: (event: NativePlayerActionEvent) => void): Promise<PluginListener> {
+  return addPluginListener<NativePlayerActionEvent>("native-player", "native-player-action", cb);
 }
