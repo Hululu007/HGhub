@@ -724,7 +724,7 @@ final class MPVEngine: NSObject, NativePlayerEngine {
     setFlag(handle, "mute", muted)
   }
 
-  func close() {
+  func close(completion: (() -> Void)? = nil) {
     timer?.invalidate()
     timer = nil
     // 先把引用清掉再销毁：后台事件循环每次循环都重读 self.mpv，
@@ -751,7 +751,7 @@ final class MPVEngine: NSObject, NativePlayerEngine {
     overlay?.teardown()
     overlay?.removeFromSuperview()
     overlay = nil
-    container?.dismiss(animated: true, completion: nil)
+    container?.dismiss(animated: true, completion: completion)
     container = nil
     didFireEnded = false
     didFireError = false
@@ -768,13 +768,21 @@ final class MPVEngine: NSObject, NativePlayerEngine {
     videoH = 0
   }
 
-  /// 用户点覆盖层的关闭（×）：先拆播放器、再把“已关闭”发回插件，
-  /// 前端据此把最新进度回写并回落 WebView（与 AVPlayer 的 Done 同路）。
-  /// 顺序不能反：先发 .closed 的话插件会把 engine 置 nil、引擎释放，
-  /// close() 里的 dismiss 就跑不到了。
+  /// 用户点覆盖层的关闭（×）：先拆播放器，等 dismiss 动画跑完再把
+  /// “.closed” 发回插件，前端据此把最新进度回写后直接退出该集
+  /// （v0.0.150 起不再回落 WebView，与 AVPlayer 的 Done 同路——
+  /// DismissablePlayerViewController 也是在 viewDidDisappear 里发
+  /// .closed）。顺序不能反：先发 .closed 的话插件会把 engine 置 nil、
+  /// 引擎释放，dismiss 就跑不到了；dismiss 进行中发的话，前端随后
+  /// 的竖屏请求正撞上转场，iOS 拒掉、0.5 秒验收也对不上，屏幕就
+  /// 一直停在横屏（v0.0.150 的 bug）。容器已不在时直接发，不等动画。
   func userClose() {
-    close()
-    eventHandler?(.closed)
+    guard container != nil else {
+      close()
+      eventHandler?(.closed)
+      return
+    }
+    close { [weak self] in self?.eventHandler?(.closed) }
   }
 
   // MARK: - libmpv 小工具
