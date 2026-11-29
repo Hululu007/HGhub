@@ -277,6 +277,9 @@ final class NativeMorePanel: UIView {
     let control = UISegmentedControl(items: options)
     control.selectedSegmentIndex = selected
     control.translatesAutoresizingMaskIntoConstraints = false
+    // 分段控件在 Auto Layout 下不给可用固有高度，行会被压到接近 0、
+    // 标题只剩顶边一条缝（156 真机）；给它定高 32（系统默认高）。
+    control.heightAnchor.constraint(equalToConstant: 32).isActive = true
     control.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .normal)
     control.setTitleTextAttributes([.foregroundColor: UIColor.black], for: .selected)
     control.selectedSegmentTintColor = .white

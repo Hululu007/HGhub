@@ -101,6 +101,9 @@ export default function Feed({media, position, active=true, preparing=false, err
   const [err, setErr] = useState("");
   /* 取播放地址失败后手动重试：递增即重新触发拉取 */
   const [panel, setPanel] = useState<SurfacePanel | null>(null);
+  /* 从原生打开的面板是哪集（null = 不是从原生打开的）：关面板时没换集
+     要回原生，不回原生就会掉进 WebView、全屏按钮冒出来。 */
+  const panelFromNativeKeyRef = useRef<string | null>(null);
   useEffect(() => { if (panel && panel !== "more" && panel !== "info" && panel !== "downloads") onPanelChange?.(panel); }, [panel, onPanelChange]);
   const resumeAfterOverlay = useRef(false);
   useEffect(() => {
@@ -692,6 +695,7 @@ export default function Feed({media, position, active=true, preparing=false, err
           await closeNativePlayer().catch(() => {});
           // 静默关原生后内嵌要露出来（面板盖在内嵌上面），不然盖子一直遮着。
           setNativeFailedKey(playKeyRef.current);
+          panelFromNativeKeyRef.current = playKeyRef.current;
           setPanel(panel);
           return;
         }
@@ -704,6 +708,24 @@ export default function Feed({media, position, active=true, preparing=false, err
   useEffect(()=>()=>{clearTapTimer();if(activeRef.current){store.setClean(false);store.setFs(false);void setMobileOrientation(false).catch(()=>{});}},[]);
   useEffect(()=>{videoRef.current?.rate(effRate);},[effRate,playKey]);
   useEffect(()=>{if(!panel || !active)return;return registerBackHandler(()=>{setPanel(null);return true;},10);},[panel,active]);
+  /* 从原生打开的面板关掉、又没换集时回原生（157 录像：关选集弹框后
+     掉进 WebView，右上角多出全屏切换图标——原生和 WebView 控制层
+     串了）。换了集会走自动开原生（playKey 变了），这里不重复开；
+     面板里把内核切回 webview 也不回原生。 */
+  useEffect(() => {
+    if (panel) return;
+    const fromKey = panelFromNativeKeyRef.current;
+    if (fromKey === null) return;
+    panelFromNativeKeyRef.current = null;
+    if (fromKey !== playKeyRef.current) return;
+    if (!nativeMode) return;
+    setNativePending(true);
+    void (async () => {
+      const opened = await openNativeRef.current(nativePosition.current);
+      setNativePending(false);
+      if (!opened) videoRef.current?.play();
+    })();
+  }, [panel, nativeMode]);
   useEffect(()=>{const sync=()=>setFullscreen(!!document.fullscreenElement);document.addEventListener("fullscreenchange",sync);return()=>document.removeEventListener("fullscreenchange",sync);},[]);
   const toggleFull=()=>{const el=boxRef.current?.parentElement?.parentElement;if(document.fullscreenElement)void document.exitFullscreen();else void el?.requestFullscreen().catch(()=>toast("当前环境无法进入全屏"));};
   useEffect(()=>{
@@ -1192,7 +1214,7 @@ export default function Feed({media, position, active=true, preparing=false, err
                       位置同样在标题栏下方（顶边 + 安全区 + 96px），左右按横向
                       安全区留白。显隐跟控制条同显同隐，起播/切集后的 3 秒窗口
                       内也短暂显示一次。 */}
-                  {platform === "ios" && !preview && playUrl && vsize.w > 0 && vsize.h > 0 && detailBadgesVisible && !nativePending && (
+                  {platform === "ios" && !preview && playUrl && vsize.w > 0 && vsize.h > 0 && detailBadgesVisible && !nativePending && !nativeHidesInline && (
                     <div className="absolute inset-x-0 z-20 pointer-events-none" style={{ top: "calc(var(--sat, 0px) + 96px)" }}>
                       {vpLandscape ? (
                         <div className="flex flex-col items-end gap-2" style={{ paddingRight: "var(--sar, 12px)" }}>
@@ -1333,7 +1355,7 @@ export default function Feed({media, position, active=true, preparing=false, err
                   )}
 
                   {/* 移动端：沉浸全屏控制栏（清屏 clean 模式下隐藏，单击屏幕可呼出/隐藏） */}
-                  {!isDesktop && fs && !clean && !controlsLocked && !nativePending && (
+                  {!isDesktop && fs && !clean && !controlsLocked && !nativePending && !nativeHidesInline && (
                     <>
                       <div className="absolute right-4 z-40 flex items-center gap-2"
                         style={{ top: vpLandscape ? 14 : "calc(var(--sat, 0px) + 8px)" }}>
@@ -1423,7 +1445,7 @@ export default function Feed({media, position, active=true, preparing=false, err
 
               {/* 竖屏下观看横屏视频：快捷「放大铺满 / 完整显示」与双指缩放复位胶囊
                   （v0.0.32：横屏全屏按钮已拿掉——竖屏详情页里点它没反应） */}
-              {isActive && !fs && !clean && !isDesktop && ((!preview && isLandscapeVideo) || zoom.scale > 1.05) && (
+              {isActive && !fs && !clean && !isDesktop && !nativeHidesInline && ((!preview && isLandscapeVideo) || zoom.scale > 1.05) && (
                 <div
                   className="absolute left-1/2 -translate-x-1/2 z-20 flex items-center gap-2"
                   style={{ top: "64%" }}>
@@ -1472,7 +1494,7 @@ export default function Feed({media, position, active=true, preparing=false, err
                 </div>
                 {isDesktop&&<div className="hg-preview-pager"><button aria-label="上一个" disabled={!onPrevious} onClick={()=>go(-1)}><IChevronUp size={20}/></button><button aria-label="下一个" disabled={!onNext} onClick={()=>go(1)}><IChevronDown size={20}/></button><small>{queueIndex+1} / {total}</small></div>}
               </>}
-              {!preview && !clean && !fs && !controlsLocked && (title || onBack) && <header className="hg-watch-heading"
+              {!preview && !clean && !fs && !controlsLocked && !nativeHidesInline && (title || onBack) && <header className="hg-watch-heading"
                 onMouseDown={e=>{if(isDesktop&&e.button===0&&!(e.target as HTMLElement).closest("button,input,select,a")){e.preventDefault();const win=getCurrentWindow();void (e.detail===2?win.toggleMaximize():win.startDragging()).catch(()=>{});}}}>
                 {onBack&&<button aria-label="返回" onClick={onBack}><IBack size={22}/></button>}
                 <div className="hg-watch-title"><h1>{title}</h1><p>{episodeLabel ? `${/^第/.test(episodeLabel)?episodeLabel:`第 ${episodeLabel} 集`}${episodeCount?` / 共 ${episodeCount} 集`:""}` : author}{qualityLabel ? ` · ${qualityLabel}` : ""}</p></div>
@@ -1485,7 +1507,7 @@ export default function Feed({media, position, active=true, preparing=false, err
       </div>
 
       {/* 桌面控制条 */}
-      {!preview && (isDesktop || (!fs && !clean)) && (
+      {!preview && !nativeHidesInline && (isDesktop || (!fs && !clean)) && (
         <PlayerControls
           paused={paused} time={time} duration={duration} buffered={buffered} rate={rate}
           muted={muted} volume={volume} theater={theater} fullscreen={fullscreen}
