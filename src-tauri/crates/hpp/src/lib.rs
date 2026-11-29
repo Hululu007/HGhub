@@ -21,6 +21,8 @@ mod store;
 pub mod web_login;
 pub mod webhome;
 pub mod webhome_data;
+pub mod webhome_pan;
+pub mod quark;
 pub mod wire;
 
 pub use error::{PluginError, Result};

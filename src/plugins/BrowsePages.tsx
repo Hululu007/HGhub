@@ -228,15 +228,29 @@ function CategorySource({plugin:p,open,initialCategory,siteKey}:{plugin:Installe
   // 滚动诊断（v0.0.161）：存/恢复位置写进设置日志，复现一次就知道是存
   // 的那边还是恢复的那边出问题。只记关键节点，不记每次滚动。
   const scrollLog=(m:string)=>{void invoke("debug_log",{msg:`[scroll] ${m}`}).catch(()=>{});};
+  // v0.0.161 日志定案：.hpp-scroll 的 scrollTop 恒 0（attach box=true，
+  // unmount save top=0，restore savedTop=0），用户明明在滑、列表也在翻
+  // 页——真正滚动的不是这个盒子，是 window。读取取两者最大值（只一
+  // 个会动，另一个恒 0）；写入只写能滚的那个（盒子 scrollHeight>
+  // clientHeight 就写盒子，否则 window.scrollTo），避免双滚。
+  const readTop=()=>{
+    const box=scrollBox();
+    return Math.max(box?.scrollTop??0,window.scrollY);
+  };
+  const writeTop=(v:number)=>{
+    const box=scrollBox();
+    if(box&&box.scrollHeight>box.clientHeight+1){box.scrollTop=v;return;}
+    window.scrollTo(0,v);
+  };
   const applyRestore=()=>{
     if(!restoringRef.current)return;
-    const box=scrollBox();
     const target=restoreTargetRef.current;
-    if(!box||!target){scrollLog(`apply no box=${!box} target=${target}`);return;}
-    const before=box.scrollTop;
-    if(box.scrollTop<target-1){programmaticRef.current=true;box.scrollTop=target;}
-    scrollLog(`apply target=${target} before=${before} after=${box.scrollTop} next=${!!list.page?.next} busy=${list.busy} items=${list.page?.items.length||0}`);
-    if(box.scrollTop>=target-1){restoringRef.current=false;return;}
+    if(!target){scrollLog(`apply no target=${target}`);return;}
+    const before=readTop();
+    if(before<target-1){programmaticRef.current=true;writeTop(target);}
+    const after=readTop();
+    scrollLog(`apply target=${target} before=${before} after=${after} next=${!!list.page?.next} busy=${list.busy} items=${list.page?.items.length||0}`);
+    if(after>=target-1){restoringRef.current=false;return;}
     // 还没够到：内容不够长。还有下一页就翻页，等新页出来再推；到底了就停。
     if(list.page?.next&&!list.busy)list.more();
     else if(!list.page?.next)restoringRef.current=false;
@@ -244,19 +258,19 @@ function CategorySource({plugin:p,open,initialCategory,siteKey}:{plugin:Installe
   // 滚动时记位置；卸载（切 tab、回概览）时记最后位置。恢复期间不记。
   useEffect(()=>{
     const box=scrollBox();
-    scrollLog(`attach box=${!!box} cat=${categoryRef.current}`);
-    if(!box)return;
+    scrollLog(`attach box=${!!box} boxSH=${box?.scrollHeight??0} boxCH=${box?.clientHeight??0} winY=${window.scrollY} docSH=${document.documentElement.scrollHeight} winH=${window.innerHeight} cat=${categoryRef.current}`);
     const save=()=>{
       if(restoringRef.current)return;
-      browseProgress.set(p.meta.id,{siteId:siteKey??initialCategory??"",categoryId:categoryRef.current,scrollTop:box.scrollTop});
+      browseProgress.set(p.meta.id,{siteId:siteKey??initialCategory??"",categoryId:categoryRef.current,scrollTop:readTop()});
     };
     const onScroll=()=>{
       if(programmaticRef.current){programmaticRef.current=false;return;}
       if(restoringRef.current)restoringRef.current=false;
       save();
     };
-    box.addEventListener("scroll",onScroll,{passive:true});
-    return()=>{box.removeEventListener("scroll",onScroll);if(!restoringRef.current){save();scrollLog(`unmount save cat=${categoryRef.current} top=${box.scrollTop}`);}};
+    box?.addEventListener("scroll",onScroll,{passive:true});
+    window.addEventListener("scroll",onScroll,{passive:true});
+    return()=>{box?.removeEventListener("scroll",onScroll);window.removeEventListener("scroll",onScroll);if(!restoringRef.current){save();scrollLog(`unmount save cat=${categoryRef.current} top=${readTop()}`);}};
   },[p.meta.id,siteKey,initialCategory]);
   // 回到上次的位置：首屏出来后、绘制前把页级滚动容器推回记下的位置；
   // 一次推不回（首屏不够长）就继续追：翻页追加时再推，直到够到目标、

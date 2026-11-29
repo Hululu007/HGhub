@@ -85,6 +85,33 @@ pub async fn dispatch(
                 .cat_rename(text(p, "id")?, text(p, "name")?)
                 .await?
         ),
+        // WebHome 网盘（夸克先行）：宿主自己的网盘登录，与猫源配置完全
+        // 独立，适用全部 WebHome 源。token 值绝不经这些接口返回给前端。
+        "webhome.pan.status" => json!(manager.webhome_pan_status().await?),
+        "webhome.pan.login.start" => json!(manager.webhome_pan_login_start().await?),
+        "webhome.pan.login.poll" => json!(
+            manager
+                .webhome_pan_login_poll(text(p, "taskId")?)
+                .await?
+        ),
+        "webhome.pan.login.cancel" => {
+            manager.webhome_pan_login_cancel(text(p, "taskId")?);
+            json!(true)
+        },
+        "webhome.pan.credential.set" => json!(
+            manager
+                .webhome_pan_credential_set(
+                    text(p, "provider")?,
+                    text(p, "field")?,
+                    text(p, "value")?
+                )
+                .await?
+        ),
+        "webhome.pan.credential.clear" => json!(
+            manager
+                .webhome_pan_credential_clear(text(p, "provider")?, text(p, "field")?)
+                .await?
+        ),
         "updates.state" => json!(manager.refresh_update_state().await?),
         "updates.policy.set" => json!(manager.update_policy_set(
             serde_json::from_value(p.clone()).map_err(|_| PluginError::invalid(

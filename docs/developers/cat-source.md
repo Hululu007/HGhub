@@ -849,6 +849,61 @@ v0.0.92 的行为是回退路径，不变。
 4. 确认 token 没有出现在任何日志、报错文案或播放地址里（见 §2.8）。
 5. 确认没有猫源的用户点网盘链时行为不变（应用内浏览器，与 v0.0.92 一致）。
 
+### 8.6 WebHome 自有网盘登录（宿主侧，夸克先行；与 §8 的猫源路径并存）
+
+> 2026-11-30 用户定：WebHome 自己的网盘配置，单独做一份，猫源的网盘
+> 配置不动；适用于全部 WebHome 源（以后新增的 WebHome 源也共用）。
+> 依据 `docs/developers/webhome-quark-login-research.md`（牛二 bundle
+> 的夸克客户端类 `Hd` / 服务商类 `YH` / 扫码登录任务管理类 `Mte`）。
+
+**路由顺序**（`pan.play`，`webhome.rs` 的 `resolve_pan_play`）：
+
+1. 先走 WebHome 自有夸克 token 直解析（宿主侧，见下）；成功进原生。
+2. 失败（无 token、非夸克链、解析失败）再走 §8 的猫源 push 站。
+3. 都失败回退应用内浏览器（旧行为不变）。
+
+**扫码登录**（4 个 GET，`quark.rs`）：取二维码参数
+（`uop.quark.cn/cas/ajax/getTokenForQrcodeLogin`）→ 前端每 1500 ms
+轮询扫码状态（`getServiceTicketByQrcodeToken`，看 `message` 含不含
+`ok`）→ 换取 cookie（`pan.quark.cn/desktop/account/login`，取
+`pus`/`uid` 拼 `__pus=…;__uid=…`）→ `flush` 合并 `set-cookie` 后落盘。
+二维码 5 分钟过期；须用夸克手机 App 扫码。UA 是固定的夸克 PC 客户端
+指纹，全流程照抄。
+
+**分享链解析**（`quark.rs` 的 `resolve_share`，整体超时 35 秒）：
+`shareToken`（POST，无 cookie）→ `shareDetail`（GET，无 cookie，
+递归最多 3 层/20 页/100 条，取首个可播文件）→ 找/建临时目录 `Wexfnw`
+→ `save` 转存到自己盘（POST，带 cookie）→ 轮询 `task` 取转存后 fid
+→ 并行取转码地址（`file/v2/play`）与下载地址（`file/download`）→
+`finally` 删转存件。转存件在用户盘里只存几十秒（崩溃残留由 `Wexfnw`
+的 24 小时清理兜底，见研发简报 §7.7）。播放地址优先用下载地址（原画），
+没有再用转码地址；两者都经 `prepare_direct`（出这个页面的 WebHome
+插件 id）进原生播放器。
+
+**存储与接口**：token 存 App 数据目录的 `webhome-pan-tokens.json`
+（与 `cat-sources.json` 同一级），每网盘一个对象（夸克：`cookie`、
+`member_type`、`checked_at`、`save_dir_id`）。IPC 走 `hpp_manage`：
+`webhome.pan.status`（只返回状态，绝不返回 token 值）、
+`webhome.pan.login.start` / `poll` / `cancel`、
+`webhome.pan.credential.set` / `clear`（手动粘贴/清除）。设置页
+“WebHome 网盘”区是原生 UI（网盘卡片 + 状态徽标 + 保存/清除/扫码登录/
+注册），不是把猫源的 `/website` 页面搬过来。
+
+**不要照抄的两个点**：`rejectUnauthorized: false`（不验 TLS 证书；
+宿主用系统默认证书校验）与 `GET /website/api/credentials`（一把返回
+全部凭据原文）。
+
+**验证步骤（真机，未跑）**：
+
+1. 设置 → WebHome 网盘 → 夸克 → 扫码登录，用夸克 App 扫码，确认状态
+   变成“已登录 <member_type>”。
+2. 在 WebHome 里点一条夸克分享链（活链），确认走了 WebHome 夸克直解析、
+   进了原生播放器（日志里有 `[crumb] pan 解析成功 … 方式=webhome-quark`）。
+3. 清除夸克 cookie 后再点同一条链，确认回落到猫源 push 站（有猫源时）
+   或应用内浏览器（无猫源时）。
+4. 确认 token 没有出现在任何日志、报错文案或播放地址里（见 §2.8）。
+5. 确认转存件在播放后被删掉（夸克盘里 `Wexfnw` 目录为空）。
+
 ## 9. 拿到真机后的验证步骤（猫源基础支持）
 
 > 以下每步都要在真机上做（本机沙箱拦非回环 TCP，且 VM 拉 CatPawPlay 返回 401，

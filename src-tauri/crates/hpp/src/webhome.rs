@@ -131,7 +131,7 @@ pub async fn dispatch(
             // 链一起传给 push 站（见 resolve_pan_play），解析不到才回退。
             let url = text(p, "url")?;
             crate::model::url(url, true, true)?;
-            match resolve_pan_play(manager, url, p).await {
+            match resolve_pan_play(manager, plugin_id, url, p).await {
                 Some((media, title)) => Outcome::Play { media, title },
                 None => Outcome::OpenInAppBrowser {
                     url: url.to_string(),
@@ -317,6 +317,7 @@ fn first_pan_episode(detail: &Value) -> Option<(String, String)> {
 /// 不记日志（cat-source.md §2.8）。
 async fn resolve_pan_play(
     manager: &Arc<PluginManager>,
+    plugin_id: &str,
     url: &str,
     p: &Value,
 ) -> Option<(PreparedMedia, Option<String>)> {
@@ -337,6 +338,28 @@ async fn resolve_pan_play(
         }
         None => url.to_string(),
     };
+    // 诊断：pan.play 到底调没调、调了以后卡在哪一步，之前全程无日志、
+    // 只能靠猜。只记域名与源 id，不记分享链、id 与播放地址。
+    let host = url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()))
+        .unwrap_or_else(|| "?".to_string());
+    // 1）先走 WebHome 自己的夸克 token 直解析（宿主侧，不走猫源）。
+    //    无 token、非夸克链或解析失败时返回 None，继续走猫源 push 站。
+    if let Some(media) = manager
+        .resolve_quark_share(
+            plugin_id,
+            &share_url,
+            p.get("password")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        )
+        .await
+    {
+        manager.crumb(&format!("[crumb] pan 解析成功 host={host} 方式=webhome-quark"));
+        return Some(media);
+    }
+    // 2）猫源 push 站解析。
     let mut cats: Vec<String> = manager
         .list()
         .await
@@ -345,12 +368,6 @@ async fn resolve_pan_play(
         .map(|info| info.meta.id)
         .collect();
     cats.sort();
-    // 诊断：pan.play 到底调没调、调了以后卡在哪一步，之前全程无日志、
-    // 只能靠猜。只记域名与源 id，不记分享链、id 与播放地址。
-    let host = url::Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(|h| h.to_string()))
-        .unwrap_or_else(|| "?".to_string());
     manager.crumb(&format!(
         "[crumb] pan 解析开始 host={host} 猫源={}个",
         cats.len()

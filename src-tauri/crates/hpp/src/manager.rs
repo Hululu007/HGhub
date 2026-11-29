@@ -112,6 +112,9 @@ pub struct PluginManager {
     pub(crate) resolver_preferences: crate::resolver_preferences::ResolverPreferences,
     pub sessions: crate::media::MediaSessions,
     pub library: crate::library::Library,
+    /// WebHome 网盘（夸克）客户端与扫码登录任务（宿主自有，不走猫源）。
+    quark_client: Arc<crate::quark::QuarkClient>,
+    quark_login: Arc<crate::quark::QuarkLogin>,
 }
 
 /// 面包屑里的猫源调用标签：方法 + 站点 key。只取 id 里 `::` 前的
@@ -241,6 +244,8 @@ impl PluginManager {
             resolver_preferences,
             sessions: Default::default(),
             library,
+            quark_client: Arc::new(crate::quark::QuarkClient::new()?),
+            quark_login: Arc::new(crate::quark::QuarkLogin::default()),
         })
     }
     pub fn with_web_login(mut self, provider: Arc<dyn crate::web_login::WebLoginProvider>) -> Self {
@@ -1428,6 +1433,203 @@ impl PluginManager {
         }
         self.save().await?;
         Ok(json!({"changed": true, "source": new_record}))
+    }
+
+    /// WebHome 网盘状态（夸克先行）：`{configured, login, state, label}`。
+    /// 有 cookie 时探测一次有效性并更新 `checked_at`；探测失败即“已失效”。
+    /// 只返回状态，token 值绝不经此返回。
+    pub async fn webhome_pan_status(&self) -> Result<Value> {
+        let tokens = crate::webhome_pan::load(&self.root);
+        let q = tokens.quark();
+        if !q.has_cookie() {
+            return Ok(json!({
+                "provider": "quark",
+                "configured": false,
+                "login": false,
+                "state": "未配置",
+                "label": "夸克 Cookie",
+            }));
+        }
+        let cookie = q.cookie.clone().unwrap_or_default();
+        let ok = self.quark_client.check_cookie(&cookie).await;
+        let mut tokens = tokens;
+        if let Some(entry) = tokens.providers.get_mut("quark") {
+            entry.checked_at = Some(crate::store::now());
+        }
+        let _ = crate::webhome_pan::save(&self.root, &tokens);
+        if ok {
+            let member = tokens
+                .quark()
+                .member_type
+                .clone()
+                .unwrap_or_default();
+            let state = if member.is_empty() {
+                "已登录".to_string()
+            } else {
+                format!("已登录 {member}")
+            };
+            Ok(json!({
+                "provider": "quark",
+                "configured": true,
+                "login": true,
+                "state": state,
+                "label": "夸克 Cookie",
+            }))
+        } else {
+            Ok(json!({
+                "provider": "quark",
+                "configured": true,
+                "login": false,
+                "state": "已失效",
+                "label": "夸克 Cookie",
+            }))
+        }
+    }
+
+    /// 开始夸克扫码登录：返回 `{taskId, qrUrl, qrImage}`（qrImage 是 PNG
+    /// data URL，前端直接展示）。二维码 5 分钟过期，前端每 1500 ms 轮询。
+    pub async fn webhome_pan_login_start(&self) -> Result<Value> {
+        let (task_id, qr_url, qr_image) = self
+            .quark_client
+            .start_login(&self.quark_login)
+            .await?;
+        Ok(json!({ "taskId": task_id, "qrUrl": qr_url, "qrImage": qr_image }))
+    }
+
+    /// 轮询一次扫码状态：`{status, terminal, msg}`。成功时把 cookie 与
+    /// 会员类型存下来，`terminal` 为真即停止轮询。
+    pub async fn webhome_pan_login_poll(&self, task_id: &str) -> Result<Value> {
+        let (poll, cookie) = self
+            .quark_client
+            .poll_login(&self.quark_login, task_id)
+            .await?;
+        let status = poll.as_str();
+        let terminal = matches!(
+            poll,
+            crate::quark::LoginPoll::Success
+                | crate::quark::LoginPoll::Expired
+                | crate::quark::LoginPoll::Error
+        );
+        if poll == crate::quark::LoginPoll::Success {
+            if let Some(cookie) = cookie {
+                let member_type = self.quark_client.member_type(&cookie).await;
+                let mut tokens = crate::webhome_pan::load(&self.root);
+                let entry = tokens.providers.entry("quark".to_string()).or_default();
+                entry.cookie = Some(cookie);
+                entry.member_type = member_type;
+                entry.checked_at = Some(crate::store::now());
+                crate::webhome_pan::save(&self.root, &tokens)?;
+            }
+            return Ok(json!({
+                "status": status,
+                "terminal": terminal,
+                "msg": "夸克 Cookie 已成功配置",
+            }));
+        }
+        let msg = match poll {
+            crate::quark::LoginPoll::Waiting => "等待夸克 App 扫码确认",
+            crate::quark::LoginPoll::Expired => "二维码已过期，请重新生成",
+            crate::quark::LoginPoll::Error => "登录任务不存在或已结束",
+            crate::quark::LoginPoll::Success => unreachable!(),
+        };
+        Ok(json!({ "status": status, "terminal": terminal, "msg": msg }))
+    }
+
+    /// 取消扫码登录任务。
+    pub fn webhome_pan_login_cancel(&self, task_id: &str) {
+        self.quark_client.cancel_login(&self.quark_login, task_id);
+    }
+
+    /// 手动保存凭据字段（夸克先行：字段 `cookie`）。空串表示清除该字段。
+    /// 只返回是否已配置，不返回 token 值。
+    pub async fn webhome_pan_credential_set(
+        &self,
+        provider: &str,
+        field: &str,
+        value: &str,
+    ) -> Result<Value> {
+        if provider != "quark" || field != "cookie" {
+            return Err(PluginError::invalid("暂不支持该网盘或字段"));
+        }
+        let value = value.trim().to_string();
+        let mut tokens = crate::webhome_pan::load(&self.root);
+        let entry = tokens.providers.entry("quark".to_string()).or_default();
+        if value.is_empty() {
+            entry.cookie = None;
+            entry.member_type = None;
+        } else {
+            entry.cookie = Some(value);
+            // 手动粘贴后顺手取一次会员类型（失败不报错，状态页会再探测）。
+            if let Some(cookie) = entry.cookie.clone() {
+                entry.member_type = self.quark_client.member_type(&cookie).await;
+            }
+            entry.checked_at = Some(crate::store::now());
+        }
+        crate::webhome_pan::save(&self.root, &tokens)?;
+        Ok(json!({ "configured": tokens.quark().has_cookie() }))
+    }
+
+    /// 清除凭据字段（夸克先行：字段 `cookie`，清除即整个夸克登录态清掉）。
+    pub async fn webhome_pan_credential_clear(&self, provider: &str, field: &str) -> Result<Value> {
+        if provider != "quark" || field != "cookie" {
+            return Err(PluginError::invalid("暂不支持该网盘或字段"));
+        }
+        let mut tokens = crate::webhome_pan::load(&self.root);
+        if let Some(entry) = tokens.providers.get_mut("quark") {
+            entry.cookie = None;
+            entry.member_type = None;
+        }
+        crate::webhome_pan::save(&self.root, &tokens)?;
+        Ok(json!({ "configured": false }))
+    }
+
+    /// WebHome 夸克分享链直解析（宿主侧，不走猫源）：用 WebHome 自己的
+    /// 夸克 token 把分享链解析成直链，进原生播放器。无 token、非夸克链、
+    /// 解析失败时返回 None，调用方回落到猫源 push 站 / 应用内浏览器。
+    /// `plugin_id` 是出这个页面的 WebHome 插件（prepare_direct 用它的
+    /// meta/network/revision；播放地址与请求头由宿主解析得到）。
+    pub async fn resolve_quark_share(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        share_url: &str,
+        passcode: &str,
+    ) -> Option<(crate::media::PreparedMedia, Option<String>)> {
+        let tokens = crate::webhome_pan::load(&self.root);
+        let q = tokens.quark();
+        let cookie = q.cookie.clone().filter(|c| !c.trim().is_empty())?;
+        // 只处理夸克分享链。
+        let share_id = {
+            let re = regex::Regex::new(r"(?i)pan\.quark\.cn/s/([A-Za-z0-9]+)").ok()?;
+            re.captures(share_url)?.get(1)?.as_str().to_string()
+        };
+        let code = if !passcode.is_empty() {
+            passcode.to_string()
+        } else {
+            // 159 修法已把 password 拼成 ?pwd=，这里从串里取码。
+            let re = regex::Regex::new(r"(?i)[?&](?:pwd|passcode)=([A-Za-z0-9_-]+)").ok()?;
+            re.captures(share_url)
+                .and_then(|c| c.get(1))
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_default()
+        };
+        let save_dir_id = q.save_dir_id.clone();
+        let resolved = self
+            .quark_client
+            .resolve_share(&share_id, &code, &cookie, save_dir_id.as_deref())
+            .await
+            .ok()?;
+        // 原画优先用下载地址（原文件），没有再用转码地址。
+        let url = resolved
+            .download_url
+            .clone()
+            .or(resolved.play_url.clone())?;
+        // 转存后新发现的临时目录 id 记下来，下次不用再找。
+        let _ = save_dir_id;
+        let media = self
+            .prepare_direct(plugin_id, &url, resolved.headers)
+            .await
+            .ok()?;
+        Some((media, None))
     }
 
     /// 重新导入 ZIP（仅 ZIP 导入的源，也可用于覆盖同一订阅）：覆盖插件

@@ -41,6 +41,8 @@ cookie = "0.18"
 futures-util = "0.3"
 axum = "0.7"
 regex = "1"
+# WebHome 夸克扫码登录：服务端生成二维码 SVG（data URL）给前端展示。
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
