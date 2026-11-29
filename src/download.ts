@@ -129,6 +129,29 @@ export async function deleteDownload(path: string): Promise<void> {
   await invoke("delete_download", { path });
 }
 
+/** 暂停当前下载（仅进行中有效）。下载循环在下一块前停住等待，
+ * .part 与续传状态保留，点“开始”继续。 */
+export async function pauseDownload(): Promise<void> {
+  await invoke("pause_download");
+}
+
+/** 继续被暂停的下载。 */
+export async function resumeDownload(): Promise<void> {
+  await invoke("resume_download");
+}
+
+/** 取消当前下载。下载循环中止，.part 与续传状态保留，
+ * 重新下载同一集可续传；要彻底删掉未完成文件，用 deleteDownload 删 .part。 */
+export async function cancelDownload(): Promise<void> {
+  await invoke("cancel_download");
+}
+
+/** 删除进行中的下载：取消并等下载停下后删掉 .part 与续传状态，
+ * 删完不可续传。 */
+export async function deleteActiveDownload(): Promise<void> {
+  await invoke("delete_active_download");
+}
+
 /** 进度换算成百分比（0..100）：HLS 按分片数，直链按字节；都没总量时返回 null。 */
 export function downloadPercent(p: DownloadProgress): number | null {
   if (p.segmentsTotal && p.segmentsTotal > 0 && p.segmentsDone != null) {

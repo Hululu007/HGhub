@@ -474,7 +474,8 @@ export default function Feed({media, position, active=true, preparing=false, err
         return;
       }
       setDlLabel("下载");
-      toast(msg);
+      // 用户在下载管理里主动取消/删除的，不弹提示（是他自己点的）。
+      if (msg !== "下载已取消") toast(msg);
       setDlActive(false);
     }
   };
@@ -745,7 +746,7 @@ export default function Feed({media, position, active=true, preparing=false, err
     };window.addEventListener("keydown",key);return()=>window.removeEventListener("keydown",key);
   },[active,controlsLocked,panel,time,onNext,onPrevious,fs,preview,onNextEpisode,onPreviousEpisode]);
   const showDetails = () => { if (!isDesktop && fs) { setPanel('detail'); return; } setPanel(null); if (onOpenDetail) onOpenDetail(); else setPanel("detail"); };
-  const panelContent=panel && <><header className="legacy-panel-heading"><h2>{{detail:"作品详情",episodes:"选集",comments:"评论",playback:"画质与线路",more:"更多播放选项",info:"影片信息",downloads:"下载管理"}[panel]}</h2><button aria-label="关闭面板" onClick={()=>setPanel(null)}><IClose size={18}/></button></header><div className="legacy-panel-body">
+  const panelContent=panel && <><header className="legacy-panel-heading">{panel === "downloads" && <button aria-label="返回更多播放选项" onClick={()=>setPanel("more")}><IBack size={18}/></button>}<h2>{{detail:"作品详情",episodes:"选集",comments:"评论",playback:"画质与线路",more:"更多播放选项",info:"影片信息",downloads:"下载管理"}[panel]}</h2><button aria-label="关闭面板" onClick={()=>setPanel(null)}><IClose size={18}/></button></header><div className="legacy-panel-body">
     {panel === "downloads" ? <DownloadManager/> : panel === "more" ? <div className="hg-more-menu">
       <div className="hg-more-shortcuts">
         <button onClick={showDetails}><IList size={22}/>作品详情</button>

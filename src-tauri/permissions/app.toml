@@ -69,6 +69,26 @@ description = "Enables the download_media command without any pre-configured sco
 commands.allow = ["download_media"]
 
 [[permission]]
+identifier = "allow-pause-download"
+description = "Enables the pause_download command without any pre-configured scope."
+commands.allow = ["pause_download"]
+
+[[permission]]
+identifier = "allow-resume-download"
+description = "Enables the resume_download command without any pre-configured scope."
+commands.allow = ["resume_download"]
+
+[[permission]]
+identifier = "allow-cancel-download"
+description = "Enables the cancel_download command without any pre-configured scope."
+commands.allow = ["cancel_download"]
+
+[[permission]]
+identifier = "allow-delete-active-download"
+description = "Enables the delete_active_download command without any pre-configured scope."
+commands.allow = ["delete_active_download"]
+
+[[permission]]
 identifier = "allow-list-downloads"
 description = "Enables the list_downloads command without any pre-configured scope."
 commands.allow = ["list_downloads"]

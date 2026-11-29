@@ -8,9 +8,11 @@
 //! 本机播就没声音——这时把音频清单的分片也取下来合轨（见 fmp4.rs），
 //! 音频没有初始化段（如 TS 音频）时仍只存视频，不拼坏文件。
 //! 协议 09 §5/§6：下载与播放分别排队，一次只下一个，让位于前台播放；
-//! 只在容器与范围连续性允许时写盘，不续传——中途失败删掉未完成文件，
-//! 由用户重新点按下载（即重启当前文件）。加密 HLS（EXT-X-KEY）与
-//! BYTERANGE 分片暂不支持，明确报错，不拼出损坏文件。
+//! 续传只在容器与范围连续性允许时进行：直链用 HTTP Range 续写，单路
+//! HLS 按分片地址表核对后跳过已下分片；合轨（视频+音频交错）与清单
+//! 变化时重启当前文件，不拼接不兼容字节。中途失败保留 .part 与续传
+//! 状态（.part.json），重新下载同一集时接着续传；加密 HLS
+//! （EXT-X-KEY）与 BYTERANGE 分片暂不支持，明确报错，不拼出损坏文件。
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,6 +32,138 @@ use crate::fmp4;
 /// 同时只允许一个下载（协议 09 §6：下载队列让位于前台播放；顺序取流
 /// 也避免多个下载抢媒体传输许可）。
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
+
+/// 暂停/取消单个下载（下载管理里的暂停/开始/删除）。
+/// PAUSED 为真时下载循环在取下一块前等待；CANCELLED 为真时下载循环
+/// 中止并返回“已取消”。暂停/取消都不删 .part——续传时接着写。
+static PAUSED: AtomicBool = AtomicBool::new(false);
+static CANCELLED: AtomicBool = AtomicBool::new(false);
+
+/// 当前下载的（标题，文件夹）：供删除进行中下载时定位 .part。
+/// download_media 开始时记下，结束时清掉。
+static CURRENT_DOWNLOAD: std::sync::Mutex<Option<(String, Option<String>)>> =
+    std::sync::Mutex::new(None);
+
+/// 下载循环里每个分片/数据块前调用：已取消返回 Err，已暂停则等待。
+async fn check_pause_cancel() -> Result<(), String> {
+    if CANCELLED.load(Ordering::Acquire) {
+        return Err("下载已取消".to_string());
+    }
+    while PAUSED.load(Ordering::Acquire) {
+        if CANCELLED.load(Ordering::Acquire) {
+            return Err("下载已取消".to_string());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    Ok(())
+}
+
+/// 续传状态（存在 .part 的同名 .json 里）：直链记总量，HLS 记已下分片
+/// 与分片地址表（续传时重取清单、核对地址表一致才跳过已下分片）。
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct ResumeState {
+    kind: String,
+    total: Option<u64>,
+    #[serde(default)]
+    segments_done: usize,
+    #[serde(default)]
+    segments_total: usize,
+    #[serde(default)]
+    segment_uris: Vec<String>,
+}
+
+fn sidecar_path(part: &PathBuf) -> PathBuf {
+    PathBuf::from(format!("{}.json", part.display()))
+}
+
+async fn read_resume_state(part: &PathBuf) -> Option<ResumeState> {
+    let text = tokio::fs::read_to_string(sidecar_path(part)).await.ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+async fn write_resume_state(part: &PathBuf, state: &ResumeState) {
+    let text = match serde_json::to_string(state) {
+        Ok(t) => t,
+        Err(_) => return,
+    };
+    let _ = tokio::fs::write(sidecar_path(part), text).await;
+}
+
+async fn discard_resume_state(part: &PathBuf) {
+    let _ = tokio::fs::remove_file(sidecar_path(part)).await;
+}
+
+/// 暂停当前下载（仅进行中有效）。下载循环在下一块前停住等待。
+#[tauri::command]
+pub async fn pause_download() -> Result<(), String> {
+    if !DOWNLOADING.load(Ordering::Relaxed) {
+        return Err("没有正在进行的下载".to_string());
+    }
+    PAUSED.store(true, Ordering::Release);
+    Ok(())
+}
+
+/// 继续被暂停的下载。
+#[tauri::command]
+pub async fn resume_download() -> Result<(), String> {
+    if !DOWNLOADING.load(Ordering::Relaxed) {
+        return Err("没有正在进行的下载".to_string());
+    }
+    PAUSED.store(false, Ordering::Release);
+    Ok(())
+}
+
+/// 取消当前下载。下载循环中止，.part 与续传状态保留，可重新下载续传；
+/// 要彻底删掉未完成文件，用 delete_download 删 .part。
+#[tauri::command]
+pub async fn cancel_download() -> Result<(), String> {
+    if !DOWNLOADING.load(Ordering::Relaxed) {
+        return Err("没有正在进行的下载".to_string());
+    }
+    CANCELLED.store(true, Ordering::Release);
+    PAUSED.store(false, Ordering::Release);
+    Ok(())
+}
+
+/// 删除进行中的下载：先取消，等下载循环真正退出（DOWNLOADING 释放），
+/// 再按当前下载的标题找到 .part 与续传状态删掉。删完不可续传。
+#[tauri::command]
+pub async fn delete_active_download(app: AppHandle) -> Result<(), String> {
+    if !DOWNLOADING.load(Ordering::Relaxed) {
+        return Err("没有正在进行的下载".to_string());
+    }
+    let current = {
+        let cur = CURRENT_DOWNLOAD.lock().unwrap();
+        cur.clone()
+    };
+    let (name, folder) = match current {
+        Some(v) => v,
+        None => return Err("没有正在进行的下载".to_string()),
+    };
+    CANCELLED.store(true, Ordering::Release);
+    PAUSED.store(false, Ordering::Release);
+    // 等下载循环退出（最长 5 秒），再删文件，避免删文件时还在写。
+    for _ in 0..50 {
+        if !DOWNLOADING.load(Ordering::Relaxed) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let dir = app
+        .path()
+        .document_dir()
+        .map_err(|e| e.to_string())?
+        .join("Downloads");
+    let dir = match folder.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+        Some(folder) => dir.join(sanitize_filename(folder)),
+        None => dir,
+    };
+    if let Some((part, _)) = find_resume_part(&dir, &name).await {
+        discard_part(&part).await;
+        discard_resume_state(&part).await;
+    }
+    Ok(())
+}
 
 struct DownloadGuard;
 
@@ -86,7 +220,57 @@ pub async fn download_media(
     folder: Option<String>,
 ) -> Result<DownloadResult, String> {
     let _guard = DownloadGuard::acquire()?;
-    download_inner(&app, &url, &name, &download_id, folder.as_deref()).await
+    // 新一次下载从未暂停/未取消开始（上一轮的暂停/取消不带到这一轮）。
+    PAUSED.store(false, Ordering::Release);
+    CANCELLED.store(false, Ordering::Release);
+    {
+        let mut cur = CURRENT_DOWNLOAD.lock().unwrap();
+        *cur = Some((name.clone(), folder.clone()));
+    }
+    let r = download_inner(&app, &url, &name, &download_id, folder.as_deref()).await;
+    {
+        let mut cur = CURRENT_DOWNLOAD.lock().unwrap();
+        *cur = None;
+    }
+    r
+}
+
+/// 续传分支的结果：Ok 是续传成功；Restart 是续传条件不满足，删掉
+/// .part 回到全新下载；Fatal 是不可恢复的错误，直接返回。
+enum ResumeAbort {
+    Restart,
+    Fatal(String),
+}
+
+/// 在下载目录里找同名 .part + 续传状态（.part.json）：取最近修改的
+/// 一个；没有 .part 或没有状态文件时返回 None（当全新下载）。
+async fn find_resume_part(dir: &PathBuf, name: &str) -> Option<(PathBuf, ResumeState)> {
+    let stem = sanitize_filename(name);
+    let mut entries = match tokio::fs::read_dir(dir).await {
+        Ok(e) => e,
+        Err(_) => return None,
+    };
+    let mut best: Option<(PathBuf, ResumeState, std::time::SystemTime)> = None;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        let fname = entry.file_name().to_string_lossy().into_owned();
+        if !fname.starts_with(&stem) || !fname.ends_with(".part") {
+            continue;
+        }
+        let state = match read_resume_state(&path).await {
+            Some(s) => s,
+            None => continue,
+        };
+        let mtime = entry.metadata().await.ok()?.modified().ok()?;
+        let replace = match &best {
+            Some((_, _, t)) => mtime > *t,
+            None => true,
+        };
+        if replace {
+            best = Some((path, state, mtime));
+        }
+    }
+    best.map(|(p, s, _)| (p, s))
 }
 
 async fn download_inner(
@@ -123,6 +307,28 @@ async fn download_inner(
         .await
         .map_err(|e| format!("无法创建下载目录：{e}"))?;
 
+    // 续传：同名 .part + 续传状态在，先按状态里的类型走续传分支；
+    // 直链用 Range 续写，HLS 在取到清单后核对分片表再跳过已下分片。
+    // 续传条件不满足（服务器不支持 Range、清单变了）时删掉 .part、
+    // 回到全新下载（协议 09 §5：只在连续性允许时续传，否则重启）。
+    let resume = find_resume_part(&dir, name).await;
+    if let Some((ref part, ref state)) = resume {
+        if state.kind == "direct" {
+            match download_direct_resume(app, &client, url, part, state, download_id).await {
+                Ok(r) => return Ok(r),
+                Err(ResumeAbort::Restart) => {
+                    discard_part(part).await;
+                    discard_resume_state(part).await;
+                }
+                Err(ResumeAbort::Fatal(e)) => {
+                    discard_part(part).await;
+                    discard_resume_state(part).await;
+                    return Err(e);
+                }
+            }
+        }
+    }
+
     let resp = client
         .get(url)
         .send()
@@ -149,13 +355,18 @@ async fn download_inner(
     let is_playlist = content_type.contains("mpegurl") || head.starts_with(b"#EXTM3U");
     if is_playlist {
         let text = read_playlist_text(stream, head).await?;
-        return download_hls(app, &client, &base, &dir, name, download_id, &text).await;
+        let resume_hls = match &resume {
+            Some((_, s)) if s.kind == "hls" => Some(s.clone()),
+            _ => None,
+        };
+        return download_hls(app, &client, &base, &dir, name, download_id, &text, resume_hls).await;
     }
     // 直链文件：扩展名按 Content-Type 定，流式写盘。
     let ext = extension_for_content_type(&content_type);
     let (path, part) = output_paths(&dir, name, ext);
     match download_progressive(app, stream, head, &part, download_id, total).await {
         Ok(bytes) => {
+            discard_resume_state(&part).await;
             finish_part(&part, &path).await?;
             Ok(DownloadResult {
                 path: path_string(&path),
@@ -165,13 +376,114 @@ async fn download_inner(
             })
         }
         Err(e) => {
-            discard_part(&part).await;
+            // 中断后保留 .part 与续传状态（已写数据可续传）；还没写
+            // 数据时删掉空 .part。续传状态在 download_progressive 里
+            // 随进度写，这里只补写一次总量。
+            keep_for_resume(&part, total).await;
             Err(e)
         }
     }
 }
 
-/// 直链文件：把已读的第一块与剩余响应流式写盘。
+/// 直链续传：.part 已有 N 字节时发 Range: bytes=N- 续写。服务器回
+/// 206 接着写；回 200 说明不支持 Range，删掉 .part 重启；回 416
+/// 说明范围无效（.part 已完整或大于文件），删掉重下。
+async fn download_direct_resume(
+    app: &AppHandle,
+    client: &wreq::Client,
+    url: &str,
+    part: &PathBuf,
+    state: &ResumeState,
+    download_id: &str,
+) -> Result<DownloadResult, ResumeAbort> {
+    let offset = match tokio::fs::metadata(part).await {
+        Ok(m) => m.len(),
+        Err(_) => return Err(ResumeAbort::Restart),
+    };
+    if offset == 0 {
+        return Err(ResumeAbort::Restart);
+    }
+    let resp = client
+        .get(url)
+        .header(wreq::header::RANGE, format!("bytes={offset}-"))
+        .send()
+        .await
+        .map_err(|e| ResumeAbort::Fatal(download_error(&e)))?;
+    if resp.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+        return Err(ResumeAbort::Restart);
+    }
+    if resp.status() != StatusCode::PARTIAL_CONTENT {
+        // 200 等：服务器不支持 Range，从头下。
+        return Err(ResumeAbort::Restart);
+    }
+    check_status(resp.status()).map_err(ResumeAbort::Fatal)?;
+    let total = resp
+        .headers()
+        .get(wreq::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit('/').next())
+        .and_then(|v| v.parse::<u64>().ok())
+        .or(state.total);
+    let stream: BodyStream = Box::pin(resp.bytes_stream());
+    let final_path = part.with_extension("");
+    let final_path = strip_part_suffix(&final_path);
+    match download_progressive_resume(app, stream, part, offset, download_id, total).await {
+        Ok(bytes) => {
+            discard_resume_state(part).await;
+            finish_part(part, &final_path)
+                .await
+                .map_err(ResumeAbort::Fatal)?;
+            Ok(DownloadResult {
+                path: path_string(&final_path),
+                bytes,
+                duration_sec: None,
+                live: false,
+            })
+        }
+        Err(e) => {
+            keep_for_resume(part, total).await;
+            Err(ResumeAbort::Fatal(e))
+        }
+    }
+}
+
+/// .part 去掉末尾的 .part 后缀，得正式文件名（.part.json 不在此）。
+fn strip_part_suffix(path: &PathBuf) -> PathBuf {
+    let s = path.display().to_string();
+    match s.strip_suffix(".part") {
+        Some(stripped) => PathBuf::from(stripped),
+        None => path.clone(),
+    }
+}
+
+/// 中断后保留续传条件：.part 有数据时写续传状态（直链记总量）；
+/// .part 不存在或为空时删掉（没东西可续传）。
+async fn keep_for_resume(part: &PathBuf, total: Option<u64>) {
+    let size = tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
+    if size == 0 {
+        discard_part(part).await;
+        discard_resume_state(part).await;
+        return;
+    }
+    // 只在还没有状态时补写（download_progressive / HLS 里已随进度
+    // 写过状态的，以那份为准，不覆盖分片表）。
+    if read_resume_state(part).await.is_none() {
+        write_resume_state(
+            part,
+            &ResumeState {
+                kind: "direct".to_string(),
+                total,
+                segments_done: 0,
+                segments_total: 0,
+                segment_uris: Vec::new(),
+            },
+        )
+        .await;
+    }
+}
+
+/// 直链文件：把已读的第一块与剩余响应流式写盘。先写续传状态
+/// （kind=direct + 总量），中断后重下能按 .part 大小 Range 续写。
 async fn download_progressive(
     app: &AppHandle,
     mut stream: BodyStream,
@@ -180,6 +492,17 @@ async fn download_progressive(
     download_id: &str,
     total: Option<u64>,
 ) -> Result<u64, String> {
+    write_resume_state(
+        part,
+        &ResumeState {
+            kind: "direct".to_string(),
+            total,
+            segments_done: 0,
+            segments_total: 0,
+            segment_uris: Vec::new(),
+        },
+    )
+    .await;
     let mut file = File::create(part)
         .await
         .map_err(|e| format!("无法创建下载文件：{e}"))?;
@@ -192,6 +515,36 @@ async fn download_progressive(
         emit_progress(app, download_id, downloaded, total, None, None);
     }
     while let Some(chunk) = stream.next().await.transpose().map_err(|e| download_error(&e))? {
+        check_pause_cancel().await?;
+        file.write_all(&chunk)
+            .await
+            .map_err(|e| format!("写入失败：{e}"))?;
+        downloaded += chunk.len() as u64;
+        emit_progress(app, download_id, downloaded, total, None, None);
+    }
+    file.flush().await.map_err(|e| format!("写入失败：{e}"))?;
+    Ok(downloaded)
+}
+
+/// 直链续传：.part 已有 offset 字节，打开追加模式接着写（不截断）。
+/// total 是续传响应里 Content-Range 给出的总量（没有时沿用旧状态）。
+async fn download_progressive_resume(
+    app: &AppHandle,
+    mut stream: BodyStream,
+    part: &PathBuf,
+    offset: u64,
+    download_id: &str,
+    total: Option<u64>,
+) -> Result<u64, String> {
+    let mut file = tokio::fs::OpenOptions::new()
+        .append(true)
+        .open(part)
+        .await
+        .map_err(|e| format!("无法打开下载文件：{e}"))?;
+    let mut downloaded: u64 = offset;
+    emit_progress(app, download_id, downloaded, total, None, None);
+    while let Some(chunk) = stream.next().await.transpose().map_err(|e| download_error(&e))? {
+        check_pause_cancel().await?;
         file.write_all(&chunk)
             .await
             .map_err(|e| format!("写入失败：{e}"))?;
@@ -395,6 +748,7 @@ async fn download_hls(
     name: &str,
     download_id: &str,
     text: &str,
+    resume: Option<ResumeState>,
 ) -> Result<DownloadResult, String> {
     // 主清单只取一档（带宽最高的一档，没有带宽信息时取第一档），
     // 再按它的媒体清单下分片。分片地址按所在清单的地址解析（子清单在
@@ -447,11 +801,16 @@ async fn download_hls(
         None => false,
     };
     let result = if mux {
-        // mux 为真时 audio_playlist 一定是 Some。
+        // 合轨（视频+音频交错）不续传：交错写盘无法按分片续接，
+        // 有旧 .part 也删掉重下（协议 09 §5：连续性不允许时重启）。
         let (aurl, ap) = match audio_playlist {
             Some((u, p)) => (u, p),
             None => return Err("音频清单丢失".to_string()),
         };
+        // mux 时忽略续传状态：先清掉旧 .part 与状态，避免把旧的
+        // 交错文件当成可续传的单路分片文件。
+        discard_part(&part).await;
+        discard_resume_state(&part).await;
         download_hls_muxed(
             app,
             client,
@@ -464,10 +823,33 @@ async fn download_hls(
         )
         .await
     } else {
-        download_hls_segments(app, client, &video_base, &playlist, &part, download_id).await
+        // 单路 HLS 续传：分片地址表与状态里一致才跳过已下分片；
+        // 清单变了（分片地址不同）就删掉 .part 从头下。
+        let skip = match &resume {
+            Some(s) => {
+                let uris: Vec<String> = playlist.segments.iter().map(|(u, _)| u.clone()).collect();
+                if s.segment_uris == uris && s.segments_done > 0 && s.segments_done < uris.len() {
+                    // 确认 .part 确实在（状态在但文件被删过时不续传）。
+                    if tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0) > 0 {
+                        s.segments_done
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                }
+            }
+            None => 0,
+        };
+        if skip == 0 {
+            discard_part(&part).await;
+            discard_resume_state(&part).await;
+        }
+        download_hls_segments(app, client, &video_base, &playlist, &part, download_id, skip).await
     };
     match result {
         Ok((bytes, duration)) => {
+            discard_resume_state(&part).await;
             finish_part(&part, &path).await?;
             Ok(DownloadResult {
                 path: path_string(&path),
@@ -477,7 +859,13 @@ async fn download_hls(
             })
         }
         Err(e) => {
-            discard_part(&part).await;
+            // 中断后保留 .part 与续传状态（分片进度在
+            // download_hls_segments 里随分片写）；.part 为空时删掉。
+            let size = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+            if size == 0 {
+                discard_part(&part).await;
+                discard_resume_state(&part).await;
+            }
             Err(e)
         }
     }
@@ -570,6 +958,7 @@ async fn download_hls_muxed_inner(
     let mut vtimes: Vec<(u64, u64, f64)> = Vec::with_capacity(video.segments.len());
     let mut voff: u64 = 0;
     for (i, (uri, _)) in video.segments.iter().enumerate() {
+        check_pause_cancel().await?;
         let seg_url = video_base
             .join(uri)
             .map_err(|_| "播放清单地址无效".to_string())?;
@@ -593,6 +982,7 @@ async fn download_hls_muxed_inner(
     let mut atimes: Vec<(u64, u64, f64)> = Vec::with_capacity(audio.segments.len());
     let mut aoff: u64 = 0;
     for (j, (uri, _)) in audio.segments.iter().enumerate() {
+        check_pause_cancel().await?;
         let seg_url = audio_url
             .join(uri)
             .map_err(|_| "播放清单地址无效".to_string())?;
@@ -684,6 +1074,9 @@ async fn fetch_bytes(client: &wreq::Client, url: &str) -> Result<Vec<u8>, String
 
 /// HLS：fMP4 先写 MAP 初始化段，再按顺序取分片、逐个写盘。
 /// 一次只取一个分片，让位于前台播放（协议 09 §6）。
+/// skip>0 是续传：.part 已有前 skip 个分片，打开追加模式、跳过
+/// 它们接着写；初始化段只在 skip==0 时写（续传时已在 .part 里）。
+/// 每完成一片就更新续传状态（分片进度），中断后重下可接着续。
 async fn download_hls_segments(
     app: &AppHandle,
     client: &wreq::Client,
@@ -691,19 +1084,39 @@ async fn download_hls_segments(
     playlist: &MediaPlaylist,
     part: &PathBuf,
     download_id: &str,
+    skip: usize,
 ) -> Result<(u64, f64), String> {
-    let mut file = File::create(part)
-        .await
-        .map_err(|e| format!("无法创建下载文件：{e}"))?;
-    let mut downloaded: u64 = 0;
-    if let Some(init_uri) = &playlist.init {
-        let init_url = base
-            .join(init_uri)
-            .map_err(|_| "播放清单地址无效".to_string())?;
-        downloaded += fetch_into_file(client, init_url.as_str(), &mut file).await?;
-    }
+    let uris: Vec<String> = playlist.segments.iter().map(|(u, _)| u.clone()).collect();
     let total_segments = playlist.segments.len();
+    let mut file = if skip > 0 {
+        tokio::fs::OpenOptions::new()
+            .append(true)
+            .open(part)
+            .await
+            .map_err(|e| format!("无法打开下载文件：{e}"))?
+    } else {
+        File::create(part)
+            .await
+            .map_err(|e| format!("无法创建下载文件：{e}"))?
+    };
+    let mut downloaded: u64 = if skip > 0 {
+        tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0)
+    } else {
+        0
+    };
+    if skip == 0 {
+        if let Some(init_uri) = &playlist.init {
+            let init_url = base
+                .join(init_uri)
+                .map_err(|_| "播放清单地址无效".to_string())?;
+            downloaded += fetch_into_file(client, init_url.as_str(), &mut file).await?;
+        }
+    }
     for (i, (uri, _)) in playlist.segments.iter().enumerate() {
+        if i < skip {
+            continue;
+        }
+        check_pause_cancel().await?;
         let seg_url = base.join(uri).map_err(|_| "播放清单地址无效".to_string())?;
         downloaded += fetch_into_file(client, seg_url.as_str(), &mut file).await?;
         emit_progress(
@@ -714,6 +1127,17 @@ async fn download_hls_segments(
             Some(i + 1),
             Some(total_segments),
         );
+        write_resume_state(
+            part,
+            &ResumeState {
+                kind: "hls".to_string(),
+                total: None,
+                segments_done: i + 1,
+                segments_total: total_segments,
+                segment_uris: uris.clone(),
+            },
+        )
+        .await;
     }
     file.flush().await.map_err(|e| format!("写入失败：{e}"))?;
     let duration: f64 = playlist.segments.iter().map(|(_, d)| d).sum();
