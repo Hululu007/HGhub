@@ -514,6 +514,11 @@ final class MPVControlOverlay: UIView, UIGestureRecognizerDelegate {
   }
 
   @objc private func onMore() {
+    // 诊断（153 真机：点“更多”仍不出弹框，1320e58 未修好）：点到就先
+    // 在画面中央闪一下“更多”，用来区分“触摸没到按钮”和“弹框没建出来”。
+    // 面板正常打开时会盖住它，所以只在弹框出不来时才看得见；定位到
+    // 原因后删掉这行。
+    showIndicator("更多")
     presentMorePanel()
   }
 
