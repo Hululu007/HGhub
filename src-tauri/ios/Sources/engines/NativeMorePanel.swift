@@ -216,6 +216,11 @@ final class NativeMorePanel: UIView {
       self?.engine?.userClose()
     })
 
+    // 卡片高度由内容定（stackView 高 + 上下各 8 间距）；优先级低于
+    // 下面 ≤78% 的 required 上限，内容超高时上限胜出、scrollView 滚动。
+    // 之前只有 ≤78% 一个上限、没有定高约束，高度解出来是 0，菜单片看不见。
+    let cardHeight = cardView.heightAnchor.constraint(equalTo: stackView.heightAnchor, constant: 16)
+    cardHeight.priority = .defaultHigh
     NSLayoutConstraint.activate([
       dimView.topAnchor.constraint(equalTo: topAnchor),
       dimView.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -226,6 +231,7 @@ final class NativeMorePanel: UIView {
       cardView.trailingAnchor.constraint(equalTo: trailingAnchor),
       cardView.bottomAnchor.constraint(equalTo: bottomAnchor),
       cardView.heightAnchor.constraint(lessThanOrEqualTo: heightAnchor, multiplier: 0.78),
+      cardHeight,
 
       scrollView.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 8),
       scrollView.bottomAnchor.constraint(equalTo: cardView.safeAreaLayoutGuide.bottomAnchor, constant: -8),

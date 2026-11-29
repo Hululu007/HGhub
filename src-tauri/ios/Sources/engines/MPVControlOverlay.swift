@@ -514,26 +514,11 @@ final class MPVControlOverlay: UIView, UIGestureRecognizerDelegate {
   }
 
   @objc private func onMore() {
-    // 诊断（153 真机：点“更多”仍不出弹框，1320e58 未修好）：点到就先
-    // 在画面中央闪一下“更多”，用来区分“触摸没到按钮”和“弹框没建出来”。
-    // 面板正常打开时会盖住它，所以只在弹框出不来时才看得见；定位到
-    // 原因后删掉这行。
-    showIndicator("更多")
     presentMorePanel()
   }
 
   private func presentMorePanel() {
-    // 诊断（154 真机：点“更多”能闪“更多”，说明触摸到了 onMore，
-    // 但弹框始终没出来；原生面板一次都没打开过）：把守卫的每条
-    // 分支各闪一行字，测一次就知道卡在哪一步。定位到原因后删掉这些行。
-    guard morePanel == nil else {
-      showIndicator("已有面板")
-      return
-    }
-    guard let engine = engine else {
-      showIndicator("引擎空")
-      return
-    }
+    guard morePanel == nil, let engine = engine else { return }
     let state = lastState
     let panel = NativeMorePanel(
       config: panelConfig, engine: engine,
@@ -548,7 +533,6 @@ final class MPVControlOverlay: UIView, UIGestureRecognizerDelegate {
     ])
     morePanel = panel
     panel.show()
-    showIndicator("面板已建")
     pokeControls()
   }
 
