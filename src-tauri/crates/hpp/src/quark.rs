@@ -170,7 +170,17 @@ impl QuarkClient {
             .pointer("/data/data/members/token")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| invalid("夸克二维码参数获取失败"))?
+            .ok_or_else(|| {
+                // token 为空时把服务端原话带上：接口本身通了（能解析出
+                // JSON），失败是服务端拒了这次请求——IP/风控/限流等都写
+                // 在 status/message 里，下次失败直接看这句就知道原因。
+                let status = v.pointer("/status").map(|s| s.to_string()).unwrap_or_else(|| "-".into());
+                let message = v.pointer("/message").and_then(Value::as_str).unwrap_or("-");
+                invalid(format!(
+                    "夸克二维码参数获取失败（服务端 status={} message={}）",
+                    status, message
+                ))
+            })?
             .to_string();
         let qr_url = format!(
             "https://su.quark.cn/4_eMHBJ?token={}&client_id=386&sch=pckk@other_ch&sve=3.1.8&ssb=weblogin&uc_param_str=&uc_biz_str=S:custom|OPT:SAREA@0|OPT:IMMERSIVE@1|OPT:BACK_BTN_STYLE@0",
