@@ -225,12 +225,17 @@ function CategorySource({plugin:p,open,initialCategory,siteKey}:{plugin:Installe
   const restoreTargetRef=useRef(0);
   const programmaticRef=useRef(false);
   const scrollBox=()=>treeRef.current?.closest(".hpp-scroll") as HTMLElement|null;
+  // 滚动诊断（v0.0.161）：存/恢复位置写进设置日志，复现一次就知道是存
+  // 的那边还是恢复的那边出问题。只记关键节点，不记每次滚动。
+  const scrollLog=(m:string)=>{void invoke("debug_log",{msg:`[scroll] ${m}`}).catch(()=>{});};
   const applyRestore=()=>{
     if(!restoringRef.current)return;
     const box=scrollBox();
     const target=restoreTargetRef.current;
-    if(!box||!target)return;
+    if(!box||!target){scrollLog(`apply no box=${!box} target=${target}`);return;}
+    const before=box.scrollTop;
     if(box.scrollTop<target-1){programmaticRef.current=true;box.scrollTop=target;}
+    scrollLog(`apply target=${target} before=${before} after=${box.scrollTop} next=${!!list.page?.next} busy=${list.busy} items=${list.page?.items.length||0}`);
     if(box.scrollTop>=target-1){restoringRef.current=false;return;}
     // 还没够到：内容不够长。还有下一页就翻页，等新页出来再推；到底了就停。
     if(list.page?.next&&!list.busy)list.more();
@@ -239,6 +244,7 @@ function CategorySource({plugin:p,open,initialCategory,siteKey}:{plugin:Installe
   // 滚动时记位置；卸载（切 tab、回概览）时记最后位置。恢复期间不记。
   useEffect(()=>{
     const box=scrollBox();
+    scrollLog(`attach box=${!!box} cat=${categoryRef.current}`);
     if(!box)return;
     const save=()=>{
       if(restoringRef.current)return;
@@ -250,7 +256,7 @@ function CategorySource({plugin:p,open,initialCategory,siteKey}:{plugin:Installe
       save();
     };
     box.addEventListener("scroll",onScroll,{passive:true});
-    return()=>{box.removeEventListener("scroll",onScroll);if(!restoringRef.current)save();};
+    return()=>{box.removeEventListener("scroll",onScroll);if(!restoringRef.current){save();scrollLog(`unmount save cat=${categoryRef.current} top=${box.scrollTop}`);}};
   },[p.meta.id,siteKey,initialCategory]);
   // 回到上次的位置：首屏出来后、绘制前把页级滚动容器推回记下的位置；
   // 一次推不回（首屏不够长）就继续追：翻页追加时再推，直到够到目标、
@@ -259,6 +265,7 @@ function CategorySource({plugin:p,open,initialCategory,siteKey}:{plugin:Installe
     if(!list.page)return;
     if(!scrollRestored.current){
       const saved=browseProgress.get(p.meta.id);
+      scrollLog(`restore check savedCat=${saved?.categoryId||""} savedTop=${saved?.scrollTop||0} curCat=${category}`);
       if(saved&&saved.categoryId===category&&saved.scrollTop>0){
         restoreTargetRef.current=saved.scrollTop;
         restoringRef.current=true;
@@ -271,7 +278,7 @@ function CategorySource({plugin:p,open,initialCategory,siteKey}:{plugin:Installe
   const cacheKey=siteKey?p.meta.id+"/"+siteKey:p.meta.id;
   useEffect(()=>{let live=true;const cached=categoryTrees.get(cacheKey);const load=cached?.revision===p.revision?Promise.resolve(cached.tree):metadata<Category[]>("call",{id:p.meta.id,method:"catalog.getCategories",args:siteKey?{site:siteKey}:{}});void load.then(r=>{if(live){categoryTrees.set(cacheKey,{revision:p.revision,tree:r});setTree(r);const selected=r.find(c=>c.id===initialCategory),firstContent=r.find(c=>!categoryUrl(c));const firstUsable=selected?.children?.find(ch=>!categoryUrl(ch))?.id,firstContentUsable=firstContent?.children?.find(ch=>!categoryUrl(ch))?.id;const initialInTree=r.some(c=>c.id===initialCategory)||r.some(c=>c.children?.some(ch=>ch.id===initialCategory));const saved=browseProgress.get(p.meta.id);const savedCategory=saved&&saved.siteId===(siteKey??initialCategory)&&saved.categoryId?saved.categoryId:undefined;const savedInTree=!!savedCategory&&(r.some(c=>c.id===savedCategory)||r.some(c=>c.children?.some(ch=>ch.id===savedCategory)));setCategory(savedInTree&&savedCategory?savedCategory:firstUsable||(initialInTree?initialCategory:"")||firstContentUsable||firstContent?.children?.[0]?.id||firstContent?.id||"");}}).catch(e=>{if(live)setError(pluginError(e));});return()=>{live=false;};},[p.meta.id,p.revision,metadata,siteKey]);
   // 切分类即记下新分类：同站同分类保留已记的位置，换分类位置归零。
-  useEffect(()=>{if(!category)return;const cur=browseProgress.get(p.meta.id);browseProgress.set(p.meta.id,{siteId:siteKey??initialCategory??"",categoryId:category,scrollTop:cur?.categoryId===category?cur.scrollTop:0});},[category,p.meta.id,siteKey,initialCategory]);
+  useEffect(()=>{if(!category)return;const cur=browseProgress.get(p.meta.id);const keep=cur?.categoryId===category;scrollLog(`cat change cat=${category} savedCat=${cur?.categoryId||""} savedTop=${cur?.scrollTop||0} keep=${keep}`);browseProgress.set(p.meta.id,{siteId:siteKey??initialCategory??"",categoryId:category,scrollTop:keep?cur.scrollTop:0});},[category,p.meta.id,siteKey,initialCategory]);
   const pickCategory=(c:Category)=>{const url=categoryUrl(c);if(url){openCategoryUrl(url);return;}setCategory(c.id);};
   useEffect(()=>{let live=true;setValues({});setSort("");const c=tree.flatMap(c=>[c,...c.children||[]]).find(c=>c.id===category);setFilters(c?.filters||[]);setSorts(c?.sorts||[]);if(category&&p.methods.includes("catalog.getFilters"))void metadata<{filters?:Filter[];sorts?:FilterOption[]}>("call",{id:p.meta.id,method:"catalog.getFilters",args:{categoryId:category}}).then(r=>{if(live){setFilters(r.filters||[]);setSorts(r.sorts||[]);}}).catch(e=>{if(live)setError(pluginError(e));});return()=>{live=false;};},[category]);
   // 详情里的分类树只展示当前站的子分类，不把所有站的分类一次全铺出来。

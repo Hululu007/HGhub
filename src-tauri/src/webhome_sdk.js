@@ -308,10 +308,50 @@
   // 子节点，包在 span/i 里的箭头够不着。所以这里改成在 document 上
   // 观察 + 全子树去重。
   // 形状上报只记一次（按钮被 SPA 换掉后重新记一次）。
-  var aggBtnLogged = null;
+  var aggBtnLogged = (typeof WeakSet === "function") ? new WeakSet() : [];
+  function aggBtnIsLogged(b) {
+    if (aggBtnLogged instanceof WeakSet) return aggBtnLogged.has(b);
+    return aggBtnLogged.indexOf(b) !== -1;
+  }
+  function aggBtnMarkLogged(b) {
+    if (aggBtnLogged instanceof WeakSet) aggBtnLogged.add(b);
+    else if (aggBtnLogged.indexOf(b) === -1) aggBtnLogged.push(b);
+  }
+  function aggBtnPseudoContent(b, which) {
+    try {
+      return window.getComputedStyle ? window.getComputedStyle(b, which).content : "";
+    } catch (e) { return ""; }
+  }
+  function aggBtnIsArrowContent(c) {
+    if (!c || c === "none" || c === "normal") return false;
+    return /[≫»>⟩›]/.test(c);
+  }
+  function aggBtnHasDomArrow(b) {
+    if (b.querySelector("svg, img")) return true;
+    var walker = document.createTreeWalker(b, NodeFilter.SHOW_TEXT, null);
+    var n;
+    while ((n = walker.nextNode())) {
+      if (/[≫»>⟩›]/.test(n.textContent)) return true;
+    }
+    return false;
+  }
+  var aggBtnStyle = null;
+  function aggBtnHidePseudo(which) {
+    if (!aggBtnStyle) {
+      aggBtnStyle = document.createElement("style");
+      aggBtnStyle.id = "hg-aggbtn-fix";
+      (document.head || document.documentElement).appendChild(aggBtnStyle);
+    }
+    var rule = "#aggBtn::" + which + "{content:none !important;}";
+    if (aggBtnStyle.textContent.indexOf(rule) === -1) aggBtnStyle.textContent += rule;
+  }
   function normalizeAggBtn() {
-    var b = document.getElementById("aggBtn");
-    if (!b) return;
+    // id 可能重复（SPA 重建时旧按钮未清）：getElementById 只返回第一个，
+    // 其余 #aggBtn 也要归一化，否则重影还在。
+    var btns = document.querySelectorAll("#aggBtn");
+    for (var bi = 0; bi < btns.length; bi++) normalizeOneAggBtn(btns[bi]);
+  }
+  function normalizeOneAggBtn(b) {
     // 图标只留一份：同种图标元素（svg/img）出现两次就是重叠的根源，
     // 留第一个、删其余；页面合法切换图标时 innerHTML 本就是单份，
     // 这里是空操作，不干扰切换。
@@ -340,14 +380,13 @@
     // 上报一次按钮现状（只记进插件日志面板，供下次还重影时定位形状）：
     // 外层 HTML、伪元素内容、文字阴影——节点去重与单节点压合都够不着
     // 的形状（伪元素箭头、阴影重影）靠这行区分。
-    if (b !== aggBtnLogged) {
-      aggBtnLogged = b;
+    if (!aggBtnIsLogged(b)) {
+      aggBtnMarkLogged(b);
       try {
-        var cs = window.getComputedStyle ? window.getComputedStyle(b) : null;
-        var before = "", after = "";
-        try { before = window.getComputedStyle ? window.getComputedStyle(b, "::before").content : ""; } catch (e) {}
-        try { after = window.getComputedStyle ? window.getComputedStyle(b, "::after").content : ""; } catch (e) {}
-        post("ext.log", { message: "aggBtn shape: html=" + (b.outerHTML || "").slice(0, 250) + " | before=" + before + " after=" + after + " shadow=" + (cs ? cs.textShadow : "") }).catch(function () {});
+        var cs0 = window.getComputedStyle ? window.getComputedStyle(b) : null;
+        var before0 = aggBtnPseudoContent(b, "::before");
+        var after0 = aggBtnPseudoContent(b, "::after");
+        post("ext.log", { message: "aggBtn shape: html=" + (b.outerHTML || "").slice(0, 250) + " | before=" + before0 + " after=" + after0 + " shadow=" + (cs0 ? cs0.textShadow : "") }).catch(function () {});
       } catch (e) {}
     }
     // 相同文本节点出现两次只留第一份。
@@ -371,6 +410,25 @@
       leftovers.forEach(function (n) {
         if (n.textContent.trim() && n.parentNode) n.parentNode.removeChild(n);
       });
+    }
+    // 伪元素箭头：DOM 文本去重够不着，::before/::after 里写了箭头时，
+    // 按钮上会多一份 ≫，看着就是重影。只在另有文本/svg 箭头可留时
+    // 才隐藏伪元素（避免按钮变空）；::before 与 ::after 都有箭头时
+    // 只留 ::before。
+    var beforeArrow = aggBtnIsArrowContent(aggBtnPseudoContent(b, "::before"));
+    var afterArrow = aggBtnIsArrowContent(aggBtnPseudoContent(b, "::after"));
+    var domArrow = aggBtnHasDomArrow(b);
+    if (beforeArrow && afterArrow) {
+      aggBtnHidePseudo("after");
+    } else if (beforeArrow && domArrow) {
+      aggBtnHidePseudo("before");
+    } else if (afterArrow && domArrow) {
+      aggBtnHidePseudo("after");
+    }
+    // 文字阴影重影：≫ 带了偏移阴影时看着也是双份，直接清掉。
+    var cs = window.getComputedStyle ? window.getComputedStyle(b) : null;
+    if (cs && cs.textShadow && cs.textShadow !== "none") {
+      b.style.textShadow = "none";
     }
   }
   window.__hgWebHome = {

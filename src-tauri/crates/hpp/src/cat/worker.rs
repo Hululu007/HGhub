@@ -49,6 +49,10 @@ pub struct CatWorker {
     base_url: String,
     /// 仅 type 3 站点（普通站源；type 4 推送不进资源库）。
     sites: Vec<CatSite>,
+    /// 全部站点（type 3 + type 4）：只用于 id 解析（`decode_id`），
+    /// 让 push 站（type 4，`nodejs_push`）能被 `nodejs_push::<url>` 找到；
+    /// 资源库、选站树与扇出仍只用 `sites`（type 3）。
+    resolve_sites: Vec<CatSite>,
     methods: Vec<String>,
     media: MediaCapabilities,
     fault: Arc<Mutex<Option<PluginError>>>,
@@ -75,6 +79,7 @@ impl CatWorker {
             .load(&plugin_id, &file, config_file.as_deref(), budget)
             .await?;
         convert::check_required(&loaded.sites)?;
+        let resolve_sites = loaded.sites.clone();
         let sites: Vec<CatSite> = loaded
             .sites
             .into_iter()
@@ -91,6 +96,7 @@ impl CatWorker {
             http,
             base_url: loaded.base_url.trim_end_matches('/').to_string(),
             sites,
+            resolve_sites,
             methods: convert::hpp_methods(),
             media,
             fault: Arc::new(Mutex::new(None)),
@@ -109,12 +115,14 @@ impl CatWorker {
             .no_proxy()
             .build()
             .map_err(|_| PluginError::internal("创建猫源 HTTP 客户端失败"))?;
+        let resolve_sites = sites.clone();
         Ok(Self {
             plugin_id,
             client: Arc::new(Mutex::new(client)),
             http,
             base_url: base_url.trim_end_matches('/').to_string(),
             sites,
+            resolve_sites,
             methods: convert::hpp_methods(),
             media: MediaCapabilities::default(),
             fault: Arc::new(Mutex::new(None)),
@@ -218,8 +226,8 @@ impl CatWorker {
         }
         params.validate(8 * 1024 * 1024)?;
         let args = params.json();
-        let call = convert::dispatch(&method, &args, &self.sites).ok_or_else(|| {
-            convert::decode_id_error(&method, &args, &self.sites)
+        let call = convert::dispatch(&method, &args, &self.resolve_sites).ok_or_else(|| {
+            convert::decode_id_error(&method, &args, &self.resolve_sites)
                 .unwrap_or_else(|| PluginError::new("UNSUPPORTED", "猫源不支持该方法"))
         })?;
         let cancel = CancellationToken::new();
@@ -378,7 +386,7 @@ impl CatWorker {
                     .get("playlistId")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let flag = convert::decode_id(flag, &self.sites)
+                let flag = convert::decode_id(flag, &self.resolve_sites)
                     .map(|(_, raw)| raw)
                     .unwrap_or_else(|_| flag.to_string());
                 convert::playback(&data, &flag)
@@ -519,7 +527,7 @@ impl CatWorker {
                         .to_string();
                     let encoded = convert::encode_id(&site.key, tid);
                     let Some(convert::CatCall::Single { body, .. }) =
-                        convert::dispatch("catalog.list", &json!({"categoryId": encoded}), &self.sites)
+                        convert::dispatch("catalog.list", &json!({"categoryId": encoded}), &self.resolve_sites)
                     else {
                         continue;
                     };

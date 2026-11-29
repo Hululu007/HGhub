@@ -982,4 +982,27 @@ mod tests {
         assert!(check_required(&[push]).is_err());
         assert!(check_required(&[]).is_err());
     }
+
+    #[test]
+    fn dispatch_resolves_push_site_id() {
+        // push 站（type 4）不在资源库的 type 3 列表里，但 id 解析必须能找到它，
+        // 否则 pan.play 的 `nodejs_push::<分享链>` 永远报 INVALID_ARGUMENT。
+        let mut sites = vec![site("a", "站A")];
+        sites.push(CatSite {
+            key: "nodejs_push".into(),
+            name: "推送".into(),
+            site_type: 4,
+            api: "/spider/push/4".into(),
+        });
+        let Some(CatCall::Single { site, endpoint, body }) = dispatch(
+            "media.getDetail",
+            &json!({"id": "nodejs_push::https://pan.quark.cn/s/abc"}),
+            &sites,
+        ) else {
+            panic!("getDetail 应为 Single");
+        };
+        assert_eq!(site.key, "nodejs_push");
+        assert_eq!(endpoint, "/detail");
+        assert_eq!(body["id"], json!("https://pan.quark.cn/s/abc"));
+    }
 }
