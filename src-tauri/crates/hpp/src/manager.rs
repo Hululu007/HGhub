@@ -322,8 +322,10 @@ impl PluginManager {
         self
     }
 
-    /// 写一行崩溃面包屑；未注入接收端时不做任何事。
-    fn crumb(&self, line: &str) {
+    /// 写一行崩溃面包屑；未注入接收端时不做任何事。pan 解析诊断也走
+    /// 这条通道（同一 crate 的 webhome.rs 可调）：只记域名、源 id 与
+    /// 失败阶段，不记分享链、id 与播放地址。
+    pub(crate) fn crumb(&self, line: &str) {
         if let Some(sink) = &self.crumb_sink {
             sink(line);
         }

@@ -345,6 +345,16 @@ async fn resolve_pan_play(
         .map(|info| info.meta.id)
         .collect();
     cats.sort();
+    // 诊断：pan.play 到底调没调、调了以后卡在哪一步，之前全程无日志、
+    // 只能靠猜。只记域名与源 id，不记分享链、id 与播放地址。
+    let host = url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()))
+        .unwrap_or_else(|| "?".to_string());
+    manager.crumb(&format!(
+        "[crumb] pan 解析开始 host={host} 猫源={}个",
+        cats.len()
+    ));
     for cat_id in cats {
         let Ok(detail) = manager
             .call(
@@ -355,9 +365,11 @@ async fn resolve_pan_play(
             )
             .await
         else {
+            manager.crumb(&format!("[crumb] pan {cat_id} getDetail 失败"));
             continue;
         };
         let Some((playlist_id, episode_id)) = first_pan_episode(&detail) else {
+            manager.crumb(&format!("[crumb] pan {cat_id} 详情无分集"));
             continue;
         };
         let Ok(playback) = manager
@@ -369,6 +381,7 @@ async fn resolve_pan_play(
             )
             .await
         else {
+            manager.crumb(&format!("[crumb] pan {cat_id} resolvePlayback 失败"));
             continue;
         };
         let stream = playback
@@ -380,6 +393,7 @@ async fn resolve_pan_play(
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         else {
+            manager.crumb(&format!("[crumb] pan {cat_id} 无播放地址"));
             continue;
         };
         let headers = stream
@@ -387,8 +401,10 @@ async fn resolve_pan_play(
             .cloned()
             .unwrap_or(json!({}));
         let Ok(media) = manager.prepare_direct(&cat_id, play_url, headers).await else {
+            manager.crumb(&format!("[crumb] pan {cat_id} prepare_direct 失败"));
             continue;
         };
+        manager.crumb(&format!("[crumb] pan {cat_id} 解析成功"));
         let title = p
             .get("title")
             .and_then(Value::as_str)
@@ -396,6 +412,7 @@ async fn resolve_pan_play(
             .map(String::from);
         return Some((media, title));
     }
+    manager.crumb("[crumb] pan 全部失败，回退浏览器");
     None
 }
 

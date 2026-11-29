@@ -307,6 +307,8 @@
   // 晚出现、或被 SPA 重新创建时，守卫根本没挂上；文本去重也只看直接
   // 子节点，包在 span/i 里的箭头够不着。所以这里改成在 document 上
   // 观察 + 全子树去重。
+  // 形状上报只记一次（按钮被 SPA 换掉后重新记一次）。
+  var aggBtnLogged = null;
   function normalizeAggBtn() {
     var b = document.getElementById("aggBtn");
     if (!b) return;
@@ -324,12 +326,32 @@
       }
     }
     // 文本图标只留一份：全子树走一遍（不只直接子节点），页面把箭头
-    // 包在 span/i 里再写两份时也够得着。
-    var seenTx = {};
+    // 包在 span/i 里再写两份时也够得着。单个文本节点里箭头写两遍
+    // （"≫≫" / ">>"）时，按节点去重够不着——节点只有一个，先把同种
+    // 箭头连写压成一个，再走去重。
     var walker = document.createTreeWalker(b, NodeFilter.SHOW_TEXT, null);
     var textNodes = [];
     var tn;
     while ((tn = walker.nextNode())) textNodes.push(tn);
+    textNodes.forEach(function (n) {
+      var collapsed = n.textContent.replace(/([≫»>⟩›])\1+/g, "$1");
+      if (collapsed !== n.textContent) n.textContent = collapsed;
+    });
+    // 上报一次按钮现状（只记进插件日志面板，供下次还重影时定位形状）：
+    // 外层 HTML、伪元素内容、文字阴影——节点去重与单节点压合都够不着
+    // 的形状（伪元素箭头、阴影重影）靠这行区分。
+    if (b !== aggBtnLogged) {
+      aggBtnLogged = b;
+      try {
+        var cs = window.getComputedStyle ? window.getComputedStyle(b) : null;
+        var before = "", after = "";
+        try { before = window.getComputedStyle ? window.getComputedStyle(b, "::before").content : ""; } catch (e) {}
+        try { after = window.getComputedStyle ? window.getComputedStyle(b, "::after").content : ""; } catch (e) {}
+        post("ext.log", { message: "aggBtn shape: html=" + (b.outerHTML || "").slice(0, 250) + " | before=" + before + " after=" + after + " shadow=" + (cs ? cs.textShadow : "") }).catch(function () {});
+      } catch (e) {}
+    }
+    // 相同文本节点出现两次只留第一份。
+    var seenTx = {};
     textNodes.forEach(function (n) {
       var t = n.textContent.trim();
       if (!t) return;
