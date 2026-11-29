@@ -376,6 +376,10 @@ final class MPVControlOverlay: UIView, UIGestureRecognizerDelegate {
   // 控制条区域的手势交给按钮和滑块；控制条藏起来时不拦（点哪里都显隐）。
   // 锁住时只有中央解锁按钮能接手势，其余手势全停。
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    // 落在控件（按钮/滑块）上的触摸一律交给控件，手势不拦截：控制条
+    // 正在自动藏起的 0.25 秒淡出里 controlsVisible 已经是 false，单点
+    // 手势会先认出并取消按钮的触摸，点“更多”就没反应。
+    if touch.view is UIControl { return false }
     if isLocked {
       let point = touch.location(in: self)
       return !unlockButton.frame.contains(point)
@@ -446,14 +450,16 @@ final class MPVControlOverlay: UIView, UIGestureRecognizerDelegate {
 
   private func hideControls() {
     controlsVisible = false
-    topBar.isUserInteractionEnabled = false
-    bottomBar.isUserInteractionEnabled = false
+    // 淡出这 0.25 秒里按钮还看得见就还得能点：交互开关放到动画完成
+    // （真正藏起）时再关，否则这段时间点“更多”会被单点手势抢走。
     UIView.animate(withDuration: 0.25, animations: {
       self.topBar.alpha = 0
       self.bottomBar.alpha = 0
     }, completion: { _ in
       self.topBar.isHidden = true
       self.bottomBar.isHidden = true
+      self.topBar.isUserInteractionEnabled = false
+      self.bottomBar.isUserInteractionEnabled = false
     })
   }
 
