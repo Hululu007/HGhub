@@ -18,30 +18,38 @@ const LABEL: &str = "browser";
 /// 浮动栏落在状态栏下方（top 取 safe-area），并把页面顶端下推同等高度，
 /// 否则刘海机上页面自己的顶部会被状态栏和浮动栏盖住、显示不全。
 /// 注意：页面的 viewport 没写 viewport-fit=cover 时 env(safe-area-inset-*)
-/// 是 0（猫源配置页就是这样），浮动栏会顶到状态栏底下——所以先给页面
-/// 补上 viewport-fit=cover，让 safe-area 真正生效。meta 必须落在 <head>
-/// 里才算数（直接挂在 <html> 下会被忽略），所以补 meta 时优先插到 head
-/// 最前面；脚本刚跑时 head 还没出来就用 MutationObserver 盯着，head 一出
-/// 来马上补，页面加载完 bar() 里再补一次兜底。
-/// × 是纯字形、无圆底（按钮默认 padding 会把圆底拉成椭圆）；页面内右滑
-/// （横向占主导）也调 browser_close 藏窗。× 点按先走 __TAURI__.core，
-/// 没有再走 __TAURI_INTERNALS__（远端页不一定有公开 API 对象）。
+/// 是 0，浮动栏会顶到状态栏底下——所以要给页面补上 viewport-fit=cover，
+/// 而且不能只补一次：分享页（115 就是）会在加载后改写、替换或新增
+/// viewport meta，把 viewport-fit 丢掉，env() 随即变 0，浮动栏顶回
+/// 状态栏底下，× 落进刘海/状态栏区就点不到了（WKWebView 收不到那里
+/// 的触摸）。所以用 MutationObserver 常驻守卫：全文档所有 viewport
+/// meta 都补 viewport-fit=cover，head 增删、meta 的 content 被改都
+/// 立即再补。meta 必须落在 <head> 里才算数（直接挂在 <html> 下会被
+/// 忽略），所以补 meta 时优先插到 head 最前面；脚本刚跑时 head 还没
+/// 出来就先挂 documentElement 上，守卫在 head 一出来就把它移进去。
+/// × 是纯字形、无圆底（按钮默认 padding 会把圆底拉成椭圆）；× 做到
+/// 40px 见方（iOS 建议触摸目标 44pt 左右，13PM 大屏上 28px 太小）。
+/// 页面内右滑（横向占主导）也调 browser_close 藏窗。× 点按先走
+/// __TAURI__.core，没有再走 __TAURI_INTERNALS__（远端页不一定有公开
+/// API 对象）。
 const CHROME: &str = r#"(function(){
   if (window.__hgBrowserChrome) return; window.__hgBrowserChrome = true;
-  function fitViewport(){
-    var head = document.head;
-    var m = head ? head.querySelector('meta[name="viewport"]') : document.querySelector('meta[name="viewport"]');
-    if (m) {
-      var c = m.getAttribute('content') || '';
-      if (c.indexOf('viewport-fit') === -1) m.setAttribute('content', c ? c + ', viewport-fit=cover' : 'viewport-fit=cover');
-      if (head && m.parentNode !== head) head.insertBefore(m, head.firstChild);
+  function ensureViewportFit(){
+    var metas = document.querySelectorAll('meta[name="viewport"]');
+    if (!metas.length) {
+      var n = document.createElement('meta');
+      n.setAttribute('name', 'viewport');
+      n.setAttribute('content', 'width=device-width, initial-scale=1, viewport-fit=cover');
+      if (document.head) document.head.insertBefore(n, document.head.firstChild);
+      else if (document.documentElement) document.documentElement.appendChild(n);
       return;
     }
-    var n = document.createElement('meta');
-    n.setAttribute('name', 'viewport');
-    n.setAttribute('content', 'width=device-width, initial-scale=1, viewport-fit=cover');
-    if (head) head.insertBefore(n, head.firstChild);
-    else if (document.documentElement) document.documentElement.appendChild(n);
+    for (var i = 0; i < metas.length; i++) {
+      var m = metas[i];
+      var c = m.getAttribute('content') || '';
+      if (c.indexOf('viewport-fit') === -1) m.setAttribute('content', c ? c + ', viewport-fit=cover' : 'viewport-fit=cover');
+      if (document.head && m.parentNode !== document.head) document.head.insertBefore(m, document.head.firstChild);
+    }
   }
   function closeBrowser(el){
     if (el) { try { el.style.opacity = '0.4'; } catch (e) {} }
@@ -64,29 +72,29 @@ const CHROME: &str = r#"(function(){
   function swipeMove(e){ if (!swX) return; var t = e.touches[0], dx = t.clientX - swX.x, dy = t.clientY - swX.y; if (dx > 60 && dx > Math.abs(dy)) { swX = null; closeBrowser(null); } }
   function swipeEnd(){ swX = null; }
   function bar(){
-    fitViewport();
+    ensureViewportFit();
     var old = document.getElementById('hg-browser-bar'); if (old) old.remove();
     var b = document.createElement('div'); b.id = 'hg-browser-bar';
-    b.style.cssText = 'position:fixed;top:env(safe-area-inset-top, 0px);left:0;right:0;height:36px;z-index:2147483647;display:flex;align-items:center;gap:8px;padding:0 8px;background:rgba(20,20,24,.92);color:#fff;font:13px/1 -apple-system,BlinkMacSystemFont,sans-serif;';
+    b.style.cssText = 'position:fixed;top:env(safe-area-inset-top, 0px);left:0;right:0;height:44px;z-index:2147483647;display:flex;align-items:center;gap:8px;padding:0 8px;background:rgba(20,20,24,.92);color:#fff;font:13px/1 -apple-system,BlinkMacSystemFont,sans-serif;';
     var t = document.createElement('span');
     t.textContent = location.hostname || location.href;
     t.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
     var x = document.createElement('button'); x.type = 'button'; x.textContent = '✕';
     x.setAttribute('aria-label', '关闭');
-    x.style.cssText = 'flex:none;width:28px;height:28px;border:none;border-radius:0;background:transparent;padding:0;color:#fff;font-size:14px;line-height:1;cursor:pointer;';
+    x.style.cssText = 'flex:none;width:40px;height:40px;border:none;border-radius:0;background:transparent;padding:0;color:#fff;font-size:16px;line-height:1;cursor:pointer;';
     x.onclick = function(){ closeBrowser(x); };
     b.appendChild(t); b.appendChild(x);
-    document.documentElement.style.paddingTop = 'calc(env(safe-area-inset-top, 0px) + 36px)';
+    document.documentElement.style.paddingTop = 'calc(env(safe-area-inset-top, 0px) + 44px)';
     document.documentElement.appendChild(b);
   }
-  fitViewport();
+  ensureViewportFit();
   document.addEventListener('touchstart', swipeStart, {passive:true});
   document.addEventListener('touchmove', swipeMove, {passive:true});
   document.addEventListener('touchend', swipeEnd);
   document.addEventListener('touchcancel', swipeEnd);
-  if (!document.head && window.MutationObserver && document.documentElement) {
-    var mo = new MutationObserver(function(){ if (document.head) { try { mo.disconnect(); } catch (e) {} fitViewport(); } });
-    mo.observe(document.documentElement, {childList: true});
+  if (window.MutationObserver && document.documentElement) {
+    var mo = new MutationObserver(function(){ ensureViewportFit(); });
+    mo.observe(document.documentElement, {childList: true, subtree: true, attributes: true, attributeFilter: ['content']});
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bar); else bar();
 })();"#;

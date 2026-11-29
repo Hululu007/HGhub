@@ -302,6 +302,11 @@
   // 搜索钮 #aggBtn 图标去重：页面有时把图标写两份（箭头重叠），点一下
   // 才恢复。只留第一份图标元素与第一份文本节点；页面合法切换图标时
   // innerHTML 本就是单份，这里是空操作，不干扰切换。
+  // v0.0.93 的去重没修住（0.0.158 仍重叠）：它只在 DOMContentLoaded
+  // 时找一次按钮、只在那个元素上挂 observer——按钮是页面异步渲染的，
+  // 晚出现、或被 SPA 重新创建时，守卫根本没挂上；文本去重也只看直接
+  // 子节点，包在 span/i 里的箭头够不着。所以这里改成在 document 上
+  // 观察 + 全子树去重。
   function normalizeAggBtn() {
     var b = document.getElementById("aggBtn");
     if (!b) return;
@@ -318,12 +323,14 @@
         seenIcon[tag] = true;
       }
     }
-    // 文本图标重复时也只留一份。
+    // 文本图标只留一份：全子树走一遍（不只直接子节点），页面把箭头
+    // 包在 span/i 里再写两份时也够得着。
     var seenTx = {};
-    var nodes = [];
-    for (var j = 0; j < b.childNodes.length; j++) nodes.push(b.childNodes[j]);
-    nodes.forEach(function (n) {
-      if (n.nodeType !== 3) return;
+    var walker = document.createTreeWalker(b, NodeFilter.SHOW_TEXT, null);
+    var textNodes = [];
+    var tn;
+    while ((tn = walker.nextNode())) textNodes.push(tn);
+    textNodes.forEach(function (n) {
       var t = n.textContent.trim();
       if (!t) return;
       if (seenTx[t]) {
@@ -332,6 +339,17 @@
         seenTx[t] = true;
       }
     });
+    // 图标元素与文本箭头混着写时也只留一份：这按钮合法状态只有一个
+    // 图标（小圆钮，没有文字标签），有 svg/img 就留它、文本全清。
+    if (b.querySelector("svg, img")) {
+      var walker2 = document.createTreeWalker(b, NodeFilter.SHOW_TEXT, null);
+      var leftovers = [];
+      var tn2;
+      while ((tn2 = walker2.nextNode())) leftovers.push(tn2);
+      leftovers.forEach(function (n) {
+        if (n.textContent.trim() && n.parentNode) n.parentNode.removeChild(n);
+      });
+    }
   }
   window.__hgWebHome = {
     setToolbar: function (visible) {
@@ -346,12 +364,15 @@
     },
   };
   function setupAggBtnGuard() {
-    var b = document.getElementById("aggBtn");
-    if (!b) return;
+    // #aggBtn 由页面异步渲染：DOMContentLoaded 时可能还不存在，之后
+    // 也可能被 SPA 重新创建。只在元素上挂 observer 会漏掉这两种情况
+    //（旧元素被换掉后 observer 随之失效），所以在 document 上观察，
+    // 按钮出现、被换掉、内容变化时都归一化一次。归一化是幂等的，
+    // 重复跑无害；它只碰 #aggBtn 本身，不动页面其他节点。
     normalizeAggBtn();
-    if (typeof MutationObserver === "function") {
+    if (typeof MutationObserver === "function" && document.documentElement) {
       var ob = new MutationObserver(function () { normalizeAggBtn(); });
-      try { ob.observe(b, { childList: true, subtree: true }); } catch (e) {}
+      try { ob.observe(document.documentElement, { childList: true, subtree: true }); } catch (e) {}
     }
   }
   if (document.readyState === "loading") {

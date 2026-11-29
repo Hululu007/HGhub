@@ -15,6 +15,11 @@ import { CAT_ICONS, IGrid, IChevR, IBack, ISearch, IClose, ISettings, IFireF, IF
 // Cache fulfilled metadata only. A view owns its in-flight request and may cancel it.
 const categoryTrees = new Map<string, { revision: string; tree: Category[] }>();
 
+// 浏览进度：切 tab 会卸载整个面板（App.tsx 里 tab 内容随 tab 切换挂载/
+// 卸载），回来重挂时靠这份缓存回到上次看的资源、分类与滚动位置；
+// 同一站内“全部分类”后再点进来也一样。只记最后一次的位置。
+const browseProgress = new Map<string, { siteId: string; categoryId: string; scrollTop: number }>();
+
 export type OpenMedia = (pluginId:string,mediaId:string)=>void;
 export function BrowseFrame({title,children,tools}:{title:string;children:React.ReactNode;tools?:React.ReactNode}) {
   return <div className="hpp-page"><header className="hpp-header"><div><h1>{title}</h1></div><div className="hpp-header-tools">{tools}</div></header><div className="hpp-scroll"><div className="hpp-content">{children}</div></div></div>;
@@ -136,13 +141,20 @@ export function CategoryOverview({plugin,open}:{plugin:InstalledPlugin;open:Open
   const request=usePluginRequests(),[tree,setTree]=useState<Category[]>([]),[selected,setSelected]=useState<Category|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(true),[attempt,setAttempt]=useState(0),[sitesOpen,setSitesOpen]=useState(false);
   // 最后选的站：返回列表时 selected 已清，√ 靠这个 id 留在站名前面。
   const [pickedId,setPickedId]=useState("");
+  // 切 tab 重挂时只恢复一次上次的站（重试刷新不重复恢复，避免把
+  // 用户刚点的“全部分类”又拉回站里）。
+  const siteRestored=useRef(false);
   // 进站前记下资源列表的滚动位置，返回时恢复：列表与分类详情共用
   // 页级 .hpp-scroll，进站时详情初渲染只有骨架，内容一塌，浏览器
   // 会把 scrollTop 钳到 0，不记就回不到原位。
   const savedListScroll=useRef<number|null>(null);
   const layoutRef=useRef<HTMLDivElement|null>(null);
   const listScrollBox=()=>layoutRef.current?.closest(".hpp-scroll") as HTMLElement|null;
-  useEffect(()=>{let live=true;setBusy(true);setError("");const cached=categoryTrees.get(plugin.meta.id);const load=cached?.revision===plugin.revision?Promise.resolve(cached.tree):request<Category[]>("call",{id:plugin.meta.id,method:"catalog.getCategories",args:plugin.meta.runtime==="cat"?{shallow:true}:{}});void load.then(tree=>{if(live){categoryTrees.set(plugin.meta.id,{revision:plugin.revision,tree});setTree(tree);if(tree.length===1&&Array.isArray(tree[0].children)){setSelected(tree[0]);setPickedId(tree[0].id);}}}).catch(e=>{if(live)setError(pluginError(e));}).finally(()=>{if(live)setBusy(false);});return()=>{live=false;request.cancelAll();};},[plugin.meta.id,plugin.revision,attempt,request]);
+  useEffect(()=>{let live=true;setBusy(true);setError("");const cached=categoryTrees.get(plugin.meta.id);const load=cached?.revision===plugin.revision?Promise.resolve(cached.tree):request<Category[]>("call",{id:plugin.meta.id,method:"catalog.getCategories",args:plugin.meta.runtime==="cat"?{shallow:true}:{}});void load.then(tree=>{if(live){categoryTrees.set(plugin.meta.id,{revision:plugin.revision,tree});setTree(tree);if(!siteRestored.current){siteRestored.current=true;const saved=browseProgress.get(plugin.meta.id);const savedSite=saved?tree.find(c=>c.id===saved.siteId):undefined;if(savedSite){setSelected(savedSite);setPickedId(savedSite.id);}else if(tree.length===1&&Array.isArray(tree[0].children)){setSelected(tree[0]);setPickedId(tree[0].id);}}}}).catch(e=>{if(live)setError(pluginError(e));}).finally(()=>{if(live)setBusy(false);});return()=>{live=false;request.cancelAll();};},[plugin.meta.id,plugin.revision,attempt,request]);
+  // 记下最后看的站：切 tab 卸载重挂、或“全部分类”后再点进来，都靠它回来。
+  // selected 变 null（回概览）时不清——回来还要靠它恢复；分类与位置
+  // 由 CategorySource 记，这里只换站名、不动它们。
+  useEffect(()=>{if(!selected)return;const cur=browseProgress.get(plugin.meta.id);browseProgress.set(plugin.meta.id,{siteId:selected.id,categoryId:cur?.categoryId??"",scrollTop:cur?.scrollTop??0});},[selected,plugin.meta.id]);
   // 顶层节点带子节点时（猫源按站分组后的站节点），概览不再把所有子分类
   // 的预览一次全拉出来：先选资源，切到某个资源后它的分类才出来。
   // 手机端左侧目录是隐藏的，所以在内容区放一份资源列表；桌面端用左侧目录。
@@ -201,16 +213,41 @@ function CategoryPreview({plugin,category,open,all}:{plugin:InstalledPlugin;cate
 }
 function CategorySource({plugin:p,open,initialCategory,siteKey}:{plugin:InstalledPlugin;open:OpenMedia;initialCategory?:string;siteKey?:string}) {
   const metadata=usePluginRequests(),[tree,setTree]=useState<Category[]>([]),[category,setCategory]=useState(""),[error,setError]=useState(""),[filters,setFilters]=useState<Filter[]>([]),[sorts,setSorts]=useState<FilterOption[]>([]),[values,setValues]=useState<Record<string,string[]>>({}),[sort,setSort]=useState("");
+  // 浏览进度：记最后看的分类与滚动位置（只写 Map，不触发重渲染）。
+  const treeRef=useRef<HTMLDivElement|null>(null);
+  const categoryRef=useRef(category);
+  const scrollRestored=useRef(false);
+  useEffect(()=>{categoryRef.current=category;},[category]);
   const list=usePagedPlugin<MediaItem>({plugin:p,method:"catalog.list",args:{categoryId:category,filters:values,sort:sort||undefined},enabled:!!category});
   // 带 siteKey 时只取该站的分类（浅层树里没有子节点，不能复用概览的缓存）。
   const cacheKey=siteKey?p.meta.id+"/"+siteKey:p.meta.id;
-  useEffect(()=>{let live=true;const cached=categoryTrees.get(cacheKey);const load=cached?.revision===p.revision?Promise.resolve(cached.tree):metadata<Category[]>("call",{id:p.meta.id,method:"catalog.getCategories",args:siteKey?{site:siteKey}:{}});void load.then(r=>{if(live){categoryTrees.set(cacheKey,{revision:p.revision,tree:r});setTree(r);const selected=r.find(c=>c.id===initialCategory),firstContent=r.find(c=>!categoryUrl(c));const firstUsable=selected?.children?.find(ch=>!categoryUrl(ch))?.id,firstContentUsable=firstContent?.children?.find(ch=>!categoryUrl(ch))?.id;const initialInTree=r.some(c=>c.id===initialCategory)||r.some(c=>c.children?.some(ch=>ch.id===initialCategory));setCategory(firstUsable||(initialInTree?initialCategory:"")||firstContentUsable||firstContent?.children?.[0]?.id||firstContent?.id||"");}}).catch(e=>{if(live)setError(pluginError(e));});return()=>{live=false;};},[p.meta.id,p.revision,metadata,siteKey]);
+  useEffect(()=>{let live=true;const cached=categoryTrees.get(cacheKey);const load=cached?.revision===p.revision?Promise.resolve(cached.tree):metadata<Category[]>("call",{id:p.meta.id,method:"catalog.getCategories",args:siteKey?{site:siteKey}:{}});void load.then(r=>{if(live){categoryTrees.set(cacheKey,{revision:p.revision,tree:r});setTree(r);const selected=r.find(c=>c.id===initialCategory),firstContent=r.find(c=>!categoryUrl(c));const firstUsable=selected?.children?.find(ch=>!categoryUrl(ch))?.id,firstContentUsable=firstContent?.children?.find(ch=>!categoryUrl(ch))?.id;const initialInTree=r.some(c=>c.id===initialCategory)||r.some(c=>c.children?.some(ch=>ch.id===initialCategory));const saved=browseProgress.get(p.meta.id);const savedCategory=saved&&saved.siteId===(siteKey??initialCategory)&&saved.categoryId?saved.categoryId:undefined;const savedInTree=!!savedCategory&&(r.some(c=>c.id===savedCategory)||r.some(c=>c.children?.some(ch=>ch.id===savedCategory)));setCategory(savedInTree&&savedCategory?savedCategory:firstUsable||(initialInTree?initialCategory:"")||firstContentUsable||firstContent?.children?.[0]?.id||firstContent?.id||"");}}).catch(e=>{if(live)setError(pluginError(e));});return()=>{live=false;};},[p.meta.id,p.revision,metadata,siteKey]);
+  // 切分类即记下新分类：同站同分类保留已记的位置，换分类位置归零。
+  useEffect(()=>{if(!category)return;const cur=browseProgress.get(p.meta.id);browseProgress.set(p.meta.id,{siteId:siteKey??initialCategory??"",categoryId:category,scrollTop:cur?.categoryId===category?cur.scrollTop:0});},[category,p.meta.id,siteKey,initialCategory]);
+  // 滚动时记位置；卸载（切 tab、回概览）时记最后位置。
+  useEffect(()=>{
+    const box=treeRef.current?.closest(".hpp-scroll") as HTMLElement|null;
+    if(!box)return;
+    const save=()=>{browseProgress.set(p.meta.id,{siteId:siteKey??initialCategory??"",categoryId:categoryRef.current,scrollTop:box.scrollTop});};
+    box.addEventListener("scroll",save,{passive:true});
+    return()=>{box.removeEventListener("scroll",save);save();};
+  },[p.meta.id,siteKey,initialCategory]);
+  // 回到上次的位置：列表首屏出来后、绘制前把页级滚动容器推回记下的位置。
+  // 只恢复一次；首屏不够长会被钳住，不再补推。
+  useLayoutEffect(()=>{
+    if(!list.page||scrollRestored.current)return;
+    const saved=browseProgress.get(p.meta.id);
+    if(!saved||saved.categoryId!==category||!saved.scrollTop)return;
+    scrollRestored.current=true;
+    const box=treeRef.current?.closest(".hpp-scroll") as HTMLElement|null;
+    if(box)box.scrollTop=saved.scrollTop;
+  },[list.page,category,p.meta.id]);
   const pickCategory=(c:Category)=>{const url=categoryUrl(c);if(url){openCategoryUrl(url);return;}setCategory(c.id);};
   useEffect(()=>{let live=true;setValues({});setSort("");const c=tree.flatMap(c=>[c,...c.children||[]]).find(c=>c.id===category);setFilters(c?.filters||[]);setSorts(c?.sorts||[]);if(category&&p.methods.includes("catalog.getFilters"))void metadata<{filters?:Filter[];sorts?:FilterOption[]}>("call",{id:p.meta.id,method:"catalog.getFilters",args:{categoryId:category}}).then(r=>{if(live){setFilters(r.filters||[]);setSorts(r.sorts||[]);}}).catch(e=>{if(live)setError(pluginError(e));});return()=>{live=false;};},[category]);
   // 详情里的分类树只展示当前站的子分类，不把所有站的分类一次全铺出来。
   const scope=tree.find(c=>c.id===initialCategory)??tree.find(c=>c.children?.some(ch=>ch.id===initialCategory));
   const shown=scope?.children?.length?scope.children:tree;
-  return <><div className="hpp-category-tree">{shown.map(c=><div key={c.id}><button aria-pressed={category===c.id} className={category===c.id?"selected":""} onClick={()=>pickCategory(c)}>{c.label}</button>{c.children?.map(child=><button key={child.id} aria-pressed={category===child.id} className={category===child.id?"selected":""} onClick={()=>pickCategory(child)}>{child.label}</button>)}</div>)}</div><FilterControls filters={filters} values={values} change={setValues}/>{!!sorts.length&&<label>排序 <select aria-label="分类排序" value={sort} onChange={e=>setSort(e.target.value)}><option value="">默认</option>{sorts.map(s=><option value={s.id} key={s.id}>{s.label}</option>)}</select></label>}<Notice error={error||list.error||list.warning}/>{list.error&&<button onClick={list.retry}>重试分类</button>}{list.busy&&!list.page?<div className="hpp-skeleton"/>:<MediaCards pluginId={p.meta.id} items={list.page?.items||[]} open={i=>open(p.meta.id,i.id)}/>}{category&&!list.busy&&!list.error&&!list.page?.items.length&&<><p className="hpp-muted">暂无内容</p><button onClick={list.retry}>重试分类</button></>}<PageLoadMore next={list.page?.next} busy={list.busy} error={list.error} more={list.more}/></>;
+  return <><div className="hpp-category-tree" ref={treeRef}>{shown.map(c=><div key={c.id}><button aria-pressed={category===c.id} className={category===c.id?"selected":""} onClick={()=>pickCategory(c)}>{c.label}</button>{c.children?.map(child=><button key={child.id} aria-pressed={category===child.id} className={category===child.id?"selected":""} onClick={()=>pickCategory(child)}>{child.label}</button>)}</div>)}</div><FilterControls filters={filters} values={values} change={setValues}/>{!!sorts.length&&<label>排序 <select aria-label="分类排序" value={sort} onChange={e=>setSort(e.target.value)}><option value="">默认</option>{sorts.map(s=><option value={s.id} key={s.id}>{s.label}</option>)}</select></label>}<Notice error={error||list.error||list.warning}/>{list.error&&<button onClick={list.retry}>重试分类</button>}{list.busy&&!list.page?<div className="hpp-skeleton"/>:<MediaCards pluginId={p.meta.id} items={list.page?.items||[]} open={i=>open(p.meta.id,i.id)}/>}{category&&!list.busy&&!list.error&&!list.page?.items.length&&<><p className="hpp-muted">暂无内容</p><button onClick={list.retry}>重试分类</button></>}<PageLoadMore next={list.page?.next} busy={list.busy} error={list.error} more={list.more}/></>;
 }
 export function PluginSearch({open,manage}:{open:OpenMedia;manage:()=>void}) {
   const {sources,prefs}=useHost(),request=usePluginRequests(),metadata=usePluginRequests(),suggestRequest=usePluginRequests(),[query,setQuery]=useState(""),[submitted,setSubmitted]=useState(""),[pages,setPages]=useState<Record<string,Page<MediaItem>>>({}),[errors,setErrors]=useState<Record<string,string>>({}),[busy,setBusy]=useState<Record<string,boolean>>({}),[tab,setTab]=useState("all"),[choice,setChoice]=useState<SearchHit[]|null>(null),[suggest,setSuggest]=useState<string[]>([]),[trending,setTrending]=useState<Record<string,string[]>>({}),[filters,setFilters]=useState<Filter[]>([]),[values,setValues]=useState<Record<string,string[]>>({}),epoch=useRef(0);

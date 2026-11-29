@@ -127,7 +127,8 @@ pub async fn dispatch(
             // 猫源 token 解析（cat-source.md §8）：分享链先走已启用猫源的
             // push 站（/spider/push/4/detail → /play）解析成直链，进原生
             // 播放器；解析不到（无猫源、token 失效、非网盘链）就回退应用内
-            // 浏览器，保持旧行为。带提取码的分享链暂不支持，走浏览器。
+            // 浏览器，保持旧行为。带提取码的链：协议的 `password` 字段随
+            // 链一起传给 push 站（见 resolve_pan_play），解析不到才回退。
             let url = text(p, "url")?;
             crate::model::url(url, true, true)?;
             match resolve_pan_play(manager, url, p).await {
@@ -319,6 +320,23 @@ async fn resolve_pan_play(
     url: &str,
     p: &Value,
 ) -> Option<(PreparedMedia, Option<String>)> {
+    // 带提取码的分享链：页面按协议把提取码放在 `password` 里；把它以
+    // `?pwd=`（已有查询串时 `&pwd=`）拼进分享链再调 push 站——猫源各
+    // 网盘解析器（115 的 rPt、189 的 APt、移动云盘的 JPt、123 的 URL
+    // 模式）都从串里读码；无码时 id 与原来完全一致，不动无码链路。
+    // token 仍只留在猫源服务内，宿主只传链 + 码，不取、不记 token。
+    let share_url = match p
+        .get("password")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        Some(code) => {
+            let encoded: String = url::form_urlencoded::byte_serialize(code.as_bytes()).collect();
+            let sep = if url.contains('?') { '&' } else { '?' };
+            format!("{url}{sep}pwd={encoded}")
+        }
+        None => url.to_string(),
+    };
     let mut cats: Vec<String> = manager
         .list()
         .await
@@ -332,7 +350,7 @@ async fn resolve_pan_play(
             .call(
                 &cat_id,
                 "media.getDetail",
-                json!({ "id": format!("{PAN_PUSH_SITE}::{url}") }),
+                json!({ "id": format!("{PAN_PUSH_SITE}::{share_url}") }),
                 request_id(),
             )
             .await
