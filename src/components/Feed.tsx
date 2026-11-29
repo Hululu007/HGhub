@@ -414,7 +414,7 @@ export default function Feed({media, position, active=true, preparing=false, err
     const result = await downloadMedia(url, name, (p) => {
       const pct = downloadPercent(p);
       setDlLabel(pct != null ? `下载中 ${pct}%` : `下载中 ${downloadMB(p.downloaded)}`);
-    }, folder);
+    }, folder, media?.sessionId);
     setDlDone(result);
     setDlLabel("已下载 · 分享");
     toast(result.live

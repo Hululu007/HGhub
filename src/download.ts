@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { clearLocalNativePlayback, markLocalNativePlayback, openNativePlayer } from "./plugins/nativePlayer";
+import { clearDownloadActive, markDownloadActive } from "./plugins/client";
 
 /** Rust 侧 download-progress 事件的载荷（见 src-tauri/src/download.rs）。
  * total（字节）直链文件才有；segmentsDone/segmentsTotal 是 HLS 的分片进度。 */
@@ -24,12 +25,15 @@ export interface DownloadResult {
  * 如作品标题，分集文件存进 Downloads/<folder>/；单文件资源不传，散放在
  * Downloads 下）。进度经 download-progress 事件回传，按 downloadId 过滤；
  * 完成返回保存路径与字节数，直播返回当前窗口的片段时长（durationSec）与
- * live=true。仅 App 内可用，网页版抛错。 */
+ * live=true。仅 App 内可用，网页版抛错。
+ * sessionId 是播放会话：退出播放后下载继续跑，会话要暂缓释放（见
+ * `client.ts` 的 `markDownloadActive`），下载结束才放；不传就不暂缓。 */
 export async function downloadMedia(
   url: string,
   name: string,
   onProgress: (p: DownloadProgress) => void,
   folder?: string,
+  sessionId?: string,
 ): Promise<DownloadResult> {
   if (!isTauri()) throw new Error("下载仅在 App 内可用");
   const downloadId = crypto.randomUUID();
@@ -37,6 +41,9 @@ export async function downloadMedia(
     if (e.payload.id === downloadId) onProgress(e.payload);
   });
   try {
+    // 登记要在 try 里：listen 万一抛错，finally 还能把登记清掉，不然
+    // 这个会话的释放会被一直暂缓。
+    if (sessionId) markDownloadActive(sessionId, downloadId, name);
     // Tauri invoke 参数默认按 camelCase 传（tauri-macros 默认
     // rename_all="camelCase"）：Rust 形参 download_id 对应 JS 键 downloadId。
     // 传 snake_case（download_id）会报 missing required key downloadId。
@@ -44,6 +51,7 @@ export async function downloadMedia(
     return await invoke<DownloadResult>("download_media", { url, name, downloadId, ...(folder ? { folder } : {}) });
   } finally {
     unlisten();
+    if (sessionId) clearDownloadActive(sessionId);
   }
 }
 

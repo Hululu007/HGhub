@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { deleteDownload, exportDownloadToPhotos, listDownloads, playDownloadedFile, serveDownloadForSenPlayer, shareDownloadedFile, type DownloadedFile } from "../download";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { deleteDownload, downloadPercent, exportDownloadToPhotos, listDownloads, playDownloadedFile, serveDownloadForSenPlayer, shareDownloadedFile, type DownloadedFile, type DownloadProgress } from "../download";
+import { getActiveDownload } from "./client";
 import { openInSenPlayer } from "../senplayer";
 import { platform } from "../environment";
-import { IChevR, IChevronDown, IPlayF, IRefresh, ISendF, IShare, ITrash, ITrendUp } from "../icons";
+import { IChevR, IChevronDown, IDownload, IPlayF, IRefresh, ISendF, IShare, ITrash, ITrendUp } from "../icons";
 import { Notice } from "./BrowsePages";
 
 /** 设置与更多播放选项里的下载管理：列出文稿/Downloads 里的已完成下载。
@@ -39,6 +41,30 @@ export default function DownloadManager() {
     finally { setLoading(false); }
   }, []);
   useEffect(() => { void refresh(); }, [refresh]);
+
+  // 退出播放后继续下的进行中下载：名字从 `download.ts` 的登记里读，
+  // 进度跟 `download-progress` 事件（按进行中下载的 downloadId 过滤）；
+  // `hpp.download.active` 事件通知登记变化，下载结束时刷一遍列表，
+  // 新文件就出现了，不用手动点刷新。
+  const [active, setActive] = useState(() => getActiveDownload());
+  const [activeProgress, setActiveProgress] = useState<DownloadProgress | null>(null);
+  const prevActiveIdRef = useRef<string | null>(active?.downloadId ?? null);
+  useEffect(() => {
+    const sync = () => {
+      const next = getActiveDownload();
+      const was = prevActiveIdRef.current;
+      prevActiveIdRef.current = next?.downloadId ?? null;
+      setActive(next);
+      if (!next) { setActiveProgress(null); if (was) void refresh(); }
+    };
+    window.addEventListener("hpp.download.active", sync);
+    let unlisten: (() => void) | undefined;
+    void listen<DownloadProgress>("download-progress", (e) => {
+      const cur = getActiveDownload();
+      if (cur && e.payload.id === cur.downloadId) setActiveProgress(e.payload);
+    }).then((u) => { unlisten = u; });
+    return () => { window.removeEventListener("hpp.download.active", sync); unlisten?.(); };
+  }, [refresh]);
 
   const play = async (f: DownloadedFile) => {
     setError(""); setInfo("");
@@ -108,6 +134,11 @@ export default function DownloadManager() {
       <div className="text-[12.5px] text-on">{files.length ? `${files.length} 个 · ${formatSize(total)}` : "暂无下载"}</div>
       <button className="pressable disabled:opacity-50 text-[12px] text-primary flex items-center gap-1" disabled={loading} onClick={() => void refresh()}><IRefresh size={14}/>{loading ? "读取中…" : "刷新"}</button>
     </div>
+    {active && <div className="mt-2 flex items-center gap-2 text-[12.5px] text-on">
+      <IDownload size={15} className="text-primary shrink-0" />
+      <span className="flex-1 min-w-0 truncate">下载中：{active.name}</span>
+      <span className="text-[11px] text-mut shrink-0">{activeProgress ? (downloadPercent(activeProgress) != null ? `${downloadPercent(activeProgress)}%` : formatSize(activeProgress.downloaded)) : "下载中…"}</span>
+    </div>}
     {error && <div className="mt-2"><Notice error={error}/></div>}
     {info && <p className="mt-2 text-[12px] text-primary">{info}</p>}
     {folders.length > 0 && <div className="mt-2 divide-y divide-s3">

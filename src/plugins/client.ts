@@ -68,4 +68,29 @@ export function pluginError(error: unknown): string {
   if (error && typeof error === "object" && "message" in error) return String(error.message);
   return typeof error === "string" ? error : "插件操作失败";
 }
-export function releaseMedia(sessionId: string) { void pluginCommand("media.release", { sessionId }).then(() => window.dispatchEvent(new Event("hpp.playback.idle"))).catch(() => {}); }
+/** 下载中的会话（`download.ts` 的 `downloadMedia` 登记）：退出播放后
+ *  下载继续跑，会话不能跟着释放——下载读的就是这个会话的回环地址，
+ *  释放了下载就没源了。释放请求先记下来，等下载结束（完成或失败）
+ *  再放。同一时间只有一个下载在跑（Rust 侧 DownloadGuard），但按
+ *  sessionId 记，免得将来放开并发时串了。协议 09 §6 同一条原则：
+ *  取消一个等待者不应中断别的会话仍在用的传输。 */
+const activeDownloads = new Map<string, { downloadId: string; name: string }>();
+const pendingRelease = new Set<string>();
+export function markDownloadActive(sessionId: string, downloadId: string, name: string) {
+  activeDownloads.set(sessionId, { downloadId, name });
+  window.dispatchEvent(new Event("hpp.download.active"));
+}
+export function clearDownloadActive(sessionId: string) {
+  activeDownloads.delete(sessionId);
+  window.dispatchEvent(new Event("hpp.download.active"));
+  if (pendingRelease.delete(sessionId)) doReleaseMedia(sessionId);
+}
+export function getActiveDownload(): { sessionId: string; downloadId: string; name: string } | null {
+  for (const [sessionId, v] of activeDownloads) return { sessionId, ...v };
+  return null;
+}
+function doReleaseMedia(sessionId: string) { void pluginCommand("media.release", { sessionId }).then(() => window.dispatchEvent(new Event("hpp.playback.idle"))).catch(() => {}); }
+export function releaseMedia(sessionId: string) {
+  if (activeDownloads.has(sessionId)) { pendingRelease.add(sessionId); return; }
+  doReleaseMedia(sessionId);
+}
