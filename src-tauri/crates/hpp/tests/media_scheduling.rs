@@ -182,6 +182,6 @@ resolvePlayback({{mediaId}}){{return {{streams:[{{url:'{base}/'+mediaId,format:'
     let weak = Arc::downgrade(&manager);
     drop(manager);
     assert!(weak.upgrade().is_none(), "streamed body must not keep the entire host alive");
-    assert!(tokio::time::timeout(Duration::from_secs(1), last_stream.next()).await.unwrap().unwrap().is_none());
+    assert!(tokio::time::timeout(Duration::from_secs(1), last_stream.next()).await.unwrap().is_none());
     server.abort();
 }

@@ -590,7 +590,7 @@ async fn endpoint_initialization_and_settings_revoke_media() {
     m.settings_set("fixture.source", "label".into(), json!("changed"))
         .await
         .unwrap();
-    assert_eq!(wreq::get(media.url).await.unwrap().status(), 404);
+    assert_eq!(wreq::get(media.url).send().await.unwrap().status(), 404);
     let info = m.endpoint_set("fixture.source", "b").await.unwrap();
     assert_eq!(info.endpoint["id"], "b");
     task.abort();
