@@ -619,7 +619,10 @@ export default function Feed({media, position, active=true, preparing=false, err
         lastError = error instanceof Error ? error.message : String(error);
       }
     }
-    // 全链都打不开：放行内嵌（回落），调用方接着播内嵌。
+    // 全链都打不开：放行内嵌（回落），调用方接着播内嵌。失败只 toast
+    // 不留日志，真机查不到原因（2026-12-01 WebHome 测不到 mpv 控制层：
+    // 日志里没有 opened 行、也没看到 toast，分不清是没跑还是跑了失败）。
+    void invoke("debug_log", { msg: `[diag] native player open failed, engines=${chain.join(",")} error=${lastError || "原生播放器不可用"}` }).catch(() => {});
     setNativeFailedKey(playKey);
     toast(lastError || "原生播放器不可用");
     return false;
@@ -640,6 +643,8 @@ export default function Feed({media, position, active=true, preparing=false, err
     if (autoNativeKeyRef.current === playKey) return;
     autoNativeKeyRef.current = playKey;
     if (playbackEngine === "webview") return;
+    // 诊断：自动开原生到底跑没跑、跑的是哪个引擎，失败时上面那行写原因。
+    void invoke("debug_log", { msg: `[diag] native auto-open trying, engine=${playbackEngine} format=${media.format}` }).catch(() => {});
     setNativePending(true);
     void (async () => {
       const opened = await openNative(position);
