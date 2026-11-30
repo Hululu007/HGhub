@@ -42,6 +42,21 @@ fn truncate_error(text: &str) -> String {
     out
 }
 
+/// 分享详情接口没回文件列表时的错误：把服务端原话（status/message）
+/// 带上，与扫码登录同款——接口通了但服务端拒了这次请求，原因就写
+/// 在这两个字段里，下次失败直接看这句。
+fn detail_list_error(v: &Value) -> PluginError {
+    let status = v
+        .pointer("/status")
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "-".into());
+    let message = v.pointer("/message").and_then(Value::as_str).unwrap_or("-");
+    invalid(format!(
+        "夸克分享详情解析失败（服务端 status={} message={}）",
+        status, message
+    ))
+}
+
 /// 扫码登录任务（内存里，`taskId` → 任务）。
 #[derive(Clone)]
 struct LoginTask {
@@ -359,10 +374,16 @@ impl QuarkClient {
             Err::<(), PluginError>(PluginError::timeout())
         };
         let work = async {
-            let stoken = self.share_token(share_id, passcode).await?;
-            let file = self
-                .first_playable_file(share_id, &stoken)
-                .await?
+            // 定位阶段（取 stoken + 列分享文件）只读不写：166 实测详情
+            // 接口偶尔回一个没有文件列表的 JSON，同一条链 1.5 秒后重
+            // 试就通——失败重试一次，两次之间停 1 秒。
+            let mut located = self.locate_playable_file(share_id, passcode).await;
+            if located.is_err() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                located = self.locate_playable_file(share_id, passcode).await;
+            }
+            let (stoken, file) = located?;
+            let file = file
                 .ok_or_else(|| invalid("夸克分享里没有可播放的文件"))?;
             // 转存前先刷新 cookie（bundle 每次取播放地址前都刷新）。
             let cookie = self.refresh_cookie(cookie).await.unwrap_or_else(|_| cookie.to_string());
@@ -390,6 +411,18 @@ impl QuarkClient {
                 e
             }
         })
+    }
+
+    /// 定位首个可播文件：取 stoken 再列分享文件。只读不写，供
+    /// resolve_share 失败时重试一次。
+    async fn locate_playable_file(
+        &self,
+        share_id: &str,
+        passcode: &str,
+    ) -> Result<(String, Option<ShareFile>)> {
+        let stoken = self.share_token(share_id, passcode).await?;
+        let file = self.first_playable_file(share_id, &stoken).await?;
+        Ok((stoken, file))
     }
 
     async fn share_token(&self, share_id: &str, passcode: &str) -> Result<String> {
@@ -430,7 +463,7 @@ impl QuarkClient {
                 let list = v
                     .pointer("/data/list")
                     .and_then(Value::as_array)
-                    .ok_or_else(|| invalid("夸克分享详情解析失败"))?;
+                    .ok_or_else(|| detail_list_error(&v))?;
                 if list.is_empty() {
                     break;
                 }
@@ -760,5 +793,31 @@ mod tests {
         let url = qr_png_data_url("https://su.quark.cn/4_eMHBJ?token=test").unwrap();
         assert!(url.starts_with("data:image/svg+xml;base64,"));
         assert!(url.len() > 100);
+    }
+
+    #[test]
+    fn detail_list_error_carries_server_status_and_message() {
+        let e = detail_list_error(&json!({"status": 400, "message": "too many requests"}));
+        assert_eq!(
+            e.to_string(),
+            "INVALID_ARGUMENT: 夸克分享详情解析失败（服务端 status=400 message=too many requests）"
+        );
+        let e = detail_list_error(&json!({}));
+        assert_eq!(
+            e.to_string(),
+            "INVALID_ARGUMENT: 夸克分享详情解析失败（服务端 status=- message=-）"
+        );
+    }
+
+    #[test]
+    fn resolve_share_future_is_send() {
+        // 回归：v0.0.164 CI 因 Serializer 跨 await 导致 future 非 Send
+        // （E0277），Tauri command 编译失败。167 给 resolve_share 加
+        // 了重试（sleep 跨 await），同样只检查类型，不发请求、不轮
+        // 询 future。
+        fn assert_send<T: Send>(_: T) {}
+        let client = QuarkClient::new().unwrap();
+        let fut = client.resolve_share("93i0969e4b3", "", "cookie", None);
+        assert_send(fut);
     }
 }
