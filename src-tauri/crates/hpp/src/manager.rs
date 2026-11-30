@@ -2139,7 +2139,13 @@ impl PluginManager {
     ) -> Option<(crate::media::PreparedMedia, Option<String>)> {
         let tokens = crate::webhome_pan::load(&self.root);
         let q = tokens.quark();
-        let cookie = q.cookie.clone().filter(|c| !c.trim().is_empty())?;
+        // 诊断：夸克直解析在设备上失败时全程无日志（165：解析开始后直接
+        // 跳到猫源 getDetail 失败）。各失败点只记步骤与脱敏后的错误，
+        // 不记 token、分享链与播放地址。
+        let Some(cookie) = q.cookie.clone().filter(|c| !c.trim().is_empty()) else {
+            self.crumb("[crumb] pan 夸克无 token");
+            return None;
+        };
         // 只处理夸克分享链。
         let share_id = {
             let re = regex::Regex::new(r"(?i)pan\.quark\.cn/s/([A-Za-z0-9]+)").ok()?;
@@ -2156,22 +2162,40 @@ impl PluginManager {
                 .unwrap_or_default()
         };
         let save_dir_id = q.save_dir_id.clone();
-        let resolved = self
+        let resolved = match self
             .quark_client
             .resolve_share(&share_id, &code, &cookie, save_dir_id.as_deref())
             .await
-            .ok()?;
+        {
+            Ok(r) => r,
+            Err(e) => {
+                self.crumb(&format!(
+                    "[crumb] pan 夸克解析失败：{}",
+                    sanitize_crumb_error(&e)
+                ));
+                return None;
+            }
+        };
         // 原画优先用下载地址（原文件），没有再用转码地址。
-        let url = resolved
-            .download_url
-            .clone()
-            .or(resolved.play_url.clone())?;
+        let url = match resolved.download_url.clone().or(resolved.play_url.clone()) {
+            Some(u) => u,
+            None => {
+                self.crumb("[crumb] pan 夸克无播放地址");
+                return None;
+            }
+        };
         // 转存后新发现的临时目录 id 记下来，下次不用再找。
         let _ = save_dir_id;
-        let media = self
-            .prepare_direct(plugin_id, &url, resolved.headers)
-            .await
-            .ok()?;
+        let media = match self.prepare_direct(plugin_id, &url, resolved.headers).await {
+            Ok(m) => m,
+            Err(e) => {
+                self.crumb(&format!(
+                    "[crumb] pan 夸克 prepare_direct 失败：{}",
+                    sanitize_crumb_error(&e)
+                ));
+                return None;
+            }
+        };
         Some((media, None))
     }
 
@@ -3206,6 +3230,34 @@ impl Drop for PluginManager {
     }
 }
 
+/// 诊断日志用的错误脱敏：去掉 `http(s)://...`（分享链、stoken 与播放
+/// 地址都不能进日志），只留前 200 字。固定文案的错误原样保留。
+pub(crate) fn sanitize_crumb_error(e: &PluginError) -> String {
+    let raw = e.to_string();
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw.as_str();
+    while let Some(i) = rest.find("http") {
+        let after = &rest[i..];
+        if after.starts_with("http://") || after.starts_with("https://") {
+            out.push_str(&rest[..i]);
+            out.push_str("[url]");
+            let end = after
+                .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ')')
+                .unwrap_or(after.len());
+            rest = &after[end..];
+        } else {
+            out.push_str(&rest[..i + 4]);
+            rest = &rest[i + 4..];
+        }
+    }
+    out.push_str(rest);
+    let mut short: String = out.chars().take(200).collect();
+    if out.chars().count() > 200 {
+        short.push('…');
+    }
+    short
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3750,5 +3802,24 @@ mod tests {
             "{lines:?}"
         );
         sidecar_server.abort();
+    }
+
+    /// 诊断日志脱敏：固定文案原样保留；URL（含分享 id、stoken）去掉；
+    /// 超长截断。分享链与播放地址绝不能进日志。
+    #[test]
+    fn sanitize_crumb_error_strips_urls() {
+        let e = PluginError::invalid("夸克分享已失效或被删除");
+        assert_eq!(
+            sanitize_crumb_error(&e),
+            "INVALID_ARGUMENT: 夸克分享已失效或被删除"
+        );
+        let e = PluginError::invalid(
+            "Quark 请求失败：error sending request for url (https://drive.quark.cn/1/clouddrive/share/sharepage/detail?pwd_id=93i0969e4b3&stoken=abc123)",
+        );
+        let s = sanitize_crumb_error(&e);
+        assert!(s.starts_with("INVALID_ARGUMENT: Quark 请求失败：error sending request for url ([url])"), "{s}");
+        assert!(!s.contains("93i0969e4b3") && !s.contains("abc123"), "{s}");
+        let long = PluginError::invalid("x".repeat(300));
+        assert_eq!(sanitize_crumb_error(&long).chars().count(), 201);
     }
 }

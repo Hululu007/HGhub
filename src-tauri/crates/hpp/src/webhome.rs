@@ -500,7 +500,7 @@ async fn resolve_pan_play(
         cats.len()
     ));
     for cat_id in cats {
-        let Ok(detail) = manager
+        let detail = match manager
             .call(
                 &cat_id,
                 "media.getDetail",
@@ -508,9 +508,15 @@ async fn resolve_pan_play(
                 request_id(),
             )
             .await
-        else {
-            manager.crumb(&format!("[crumb] pan {cat_id} getDetail 失败"));
-            continue;
+        {
+            Ok(d) => d,
+            Err(e) => {
+                manager.crumb(&format!(
+                    "[crumb] pan {cat_id} getDetail 失败：{}",
+                    crate::manager::sanitize_crumb_error(&e)
+                ));
+                continue;
+            }
         };
         let Some((playlist_id, episode_id)) = first_pan_episode(&detail) else {
             manager.crumb(&format!("[crumb] pan {cat_id} 详情无分集"));

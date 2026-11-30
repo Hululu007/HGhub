@@ -4,13 +4,15 @@ import { pluginError } from "../plugins/client";
 import { BrowseFrame, CategoryOverview, Notice, type OpenMedia } from "../plugins/BrowsePages";
 import { usePluginRequests } from "../plugins/usePluginRequests";
 import { openWebhome } from "../plugins/webhome";
-import { ICheck, IChevR } from "../icons";
+import { useStore } from "../store";
+import { ICheck, IChevR, IWrench } from "../icons";
 
 const CAT_STATUS_LABEL: Record<string, string> = { failed: "运行失败", incompatible: "不兼容" };
 
 /** 底部栏 Node源面板：webhome 分组列出已装的 WebHome 源，点行打开首页，点另一行切换；猫源分组是猫源的资源浏览（与之前分类里的猫源同一套视图：选资源 → 分类 → 资源列表），订阅管理（添加/启停/删除/配置）只在插件中心的“猫源”分栏。 */
 export default function WebHomeSources({ manage, open }: { manage: () => void; open: OpenMedia }) {
   const { sources, plugins } = useHost();
+  const app = useStore();
   const request = usePluginRequests();
   const webhome = sources.filter((p) => p.meta.webhome);
   const cats = sources.filter((p) => p.meta.runtime === "cat" && p.methods.includes("catalog.getCategories"));
@@ -35,7 +37,7 @@ export default function WebHomeSources({ manage, open }: { manage: () => void; o
       <Notice error={error} />
       {node && <p className="hpp-muted">{node.running ? `Node 运行中${node.version ? ` · ${node.version}` : ""}` : "Node 已停止"}</p>}
       <section aria-label="webhome">
-        <div className="hpp-section-title"><h2>webhome</h2></div>
+        <div className="hpp-section-title"><h2>webhome</h2><button aria-label="网盘配置" title="网盘配置" onClick={() => app.push({ kind: "webhome-pan" })} className="shrink-0 w-9 h-9 rounded-full flex items-center justify-center text-mut hover:bg-s3 pressable"><IWrench size={18} /></button></div>
         {webhome.length === 0 ? (
           <div className="hpp-empty">
             <h2>还没有 WebHome 源</h2>

@@ -1945,6 +1945,7 @@ dependencies = [
  "cbc",
  "cookie",
  "core-foundation 0.9.4",
+ "crypto-bigint",
  "ctr",
  "dom_query",
  "encoding_rs",
