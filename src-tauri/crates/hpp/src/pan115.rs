@@ -180,11 +180,18 @@ impl Pan115Client {
         cookie: Option<&str>,
         share: bool,
     ) -> Result<(Value, Vec<String>)> {
-        let mut ser = url::form_urlencoded::Serializer::new(String::new());
-        for (k, v) in form {
-            ser.append_pair(k, v);
-        }
-        let body = ser.finish();
+        // 注意：Serializer::finish 是 &mut self，不消费 ser；ser 必须在
+        // 块里结束（先于 .send().await 被 drop），否则 Serializer 内含的
+        // `&dyn Fn(&str) -> Cow<[u8]>`（非 Sync）会让整个 async future
+        // 变成非 Send，Tauri 的 #[tauri::command] 编译失败（E0277，
+        // v0.0.164 CI 首轮就是这么挂的）。
+        let body = {
+            let mut ser = url::form_urlencoded::Serializer::new(String::new());
+            for (k, v) in form {
+                ser.append_pair(k, v);
+            }
+            ser.finish()
+        };
         let mut req = self.client.post(url);
         req = if share {
             // 取直链：UA + Cookie，不带 Referer/Origin。
@@ -602,6 +609,17 @@ fn qr_svg_data_url(content: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn post_form_raw_future_is_send() {
+        // 回归：v0.0.164 CI 因 Serializer 跨 await 导致 future 非 Send
+        // （E0277），Tauri command 编译失败。只检查类型，不发请求、
+        // 不轮询 future。
+        fn assert_send<T: Send>(_: T) {}
+        let client = Pan115Client::new().unwrap();
+        let fut = client.post_form_raw("https://example.com", &[], None, false);
+        assert_send(fut);
+    }
 
     #[test]
     fn parse_share_url_cases() {
