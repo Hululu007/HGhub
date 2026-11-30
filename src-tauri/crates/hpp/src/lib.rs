@@ -23,6 +23,16 @@ pub mod webhome;
 pub mod webhome_data;
 pub mod webhome_pan;
 pub mod quark;
+pub mod uc;
+pub mod baidu;
+pub mod pan115_crypto;
+pub mod pan115;
+pub mod direct;
+pub mod guangya;
+pub mod pan123;
+pub mod thunder;
+pub mod pan139;
+pub mod pan189;
 pub mod wire;
 
 pub use error::{PluginError, Result};

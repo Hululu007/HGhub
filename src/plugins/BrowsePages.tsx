@@ -224,6 +224,11 @@ function CategorySource({plugin:p,open,initialCategory,siteKey}:{plugin:Installe
   const restoringRef=useRef(false);
   const restoreTargetRef=useRef(0);
   const programmaticRef=useRef(false);
+  // 最后一次从 DOM 读到的滚动位置（滚动时记）。卸载清理里不能再读
+  // DOM：React 卸载时 treeRef 已被置空，findScroller 找不到滚动容器，
+  // readTop() 恒为 0，会把已存好的位置冲掉（163 日志实证：restore
+  // 时 savedTop=211、apply 前后都是 211，但 unmount save 写回 0）。
+  const lastTopRef=useRef(0);
   const scrollBox=()=>treeRef.current?.closest(".hpp-scroll") as HTMLElement|null;
   // 滚动诊断（v0.0.161）：存/恢复位置写进设置日志，复现一次就知道是存
   // 的那边还是恢复的那边出问题。只记关键节点，不记每次滚动。
@@ -273,7 +278,9 @@ function CategorySource({plugin:p,open,initialCategory,siteKey}:{plugin:Installe
     scrollLog(`attach scroller=${scrollerName(scroller)} box=${!!box} boxSH=${box?.scrollHeight??0} boxCH=${box?.clientHeight??0} winY=${window.scrollY} docSH=${document.documentElement.scrollHeight} winH=${window.innerHeight} cat=${categoryRef.current}`);
     const save=()=>{
       if(restoringRef.current)return;
-      browseProgress.set(p.meta.id,{siteId:siteKey??initialCategory??"",categoryId:categoryRef.current,scrollTop:readTop()});
+      const top=readTop();
+      lastTopRef.current=top;
+      browseProgress.set(p.meta.id,{siteId:siteKey??initialCategory??"",categoryId:categoryRef.current,scrollTop:top});
     };
     const onScroll=()=>{
       if(programmaticRef.current){programmaticRef.current=false;return;}
@@ -281,7 +288,7 @@ function CategorySource({plugin:p,open,initialCategory,siteKey}:{plugin:Installe
       save();
     };
     window.addEventListener("scroll",onScroll,{capture:true,passive:true});
-    return()=>{window.removeEventListener("scroll",onScroll,{capture:true});if(!restoringRef.current){save();scrollLog(`unmount save cat=${categoryRef.current} top=${readTop()}`);}};
+    return()=>{window.removeEventListener("scroll",onScroll,{capture:true});if(!restoringRef.current){browseProgress.set(p.meta.id,{siteId:siteKey??initialCategory??"",categoryId:categoryRef.current,scrollTop:lastTopRef.current});scrollLog(`unmount save cat=${categoryRef.current} top=${lastTopRef.current}`);}};
   },[p.meta.id,siteKey,initialCategory]);
   // 回到上次的位置：首屏出来后、绘制前把页级滚动容器推回记下的位置；
   // 一次推不回（首屏不够长）就继续追：翻页追加时再推，直到够到目标、

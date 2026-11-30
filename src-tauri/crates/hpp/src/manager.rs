@@ -112,9 +112,22 @@ pub struct PluginManager {
     pub(crate) resolver_preferences: crate::resolver_preferences::ResolverPreferences,
     pub sessions: crate::media::MediaSessions,
     pub library: crate::library::Library,
-    /// WebHome 网盘（夸克）客户端与扫码登录任务（宿主自有，不走猫源）。
+    /// WebHome 网盘（夸克、UC）客户端与扫码登录任务（宿主自有，不走猫源）。
     quark_client: Arc<crate::quark::QuarkClient>,
     quark_login: Arc<crate::quark::QuarkLogin>,
+    uc_client: Arc<crate::uc::UcClient>,
+    uc_login: Arc<crate::uc::UcLogin>,
+    baidu_client: Arc<crate::baidu::BaiduClient>,
+    baidu_login: Arc<crate::baidu::BaiduLogin>,
+    pan115_client: Arc<crate::pan115::Pan115Client>,
+    pan115_login: Arc<crate::pan115::Pan115Login>,
+    pan123_client: Arc<crate::pan123::Pan123Client>,
+    pan189_client: Arc<crate::pan189::Pan189Client>,
+    pan139_client: Arc<crate::pan139::Pan139Client>,
+    guangya_client: Arc<crate::guangya::GuangyaClient>,
+    guangya_login: Arc<crate::guangya::GuangyaLogin>,
+    thunder_client: Arc<crate::thunder::ThunderClient>,
+    pan189_login: Arc<crate::pan189::Pan189Login>,
 }
 
 /// 面包屑里的猫源调用标签：方法 + 站点 key。只取 id 里 `::` 前的
@@ -246,6 +259,19 @@ impl PluginManager {
             library,
             quark_client: Arc::new(crate::quark::QuarkClient::new()?),
             quark_login: Arc::new(crate::quark::QuarkLogin::default()),
+            uc_client: Arc::new(crate::uc::UcClient::new()?),
+            uc_login: Arc::new(crate::uc::UcLogin::default()),
+            baidu_client: Arc::new(crate::baidu::BaiduClient::new()?),
+            baidu_login: Arc::new(crate::baidu::BaiduLogin::default()),
+            pan115_client: Arc::new(crate::pan115::Pan115Client::new()?),
+            pan115_login: Arc::new(crate::pan115::Pan115Login::default()),
+            pan123_client: Arc::new(crate::pan123::Pan123Client::new()?),
+            pan189_client: Arc::new(crate::pan189::Pan189Client::new()?),
+            pan189_login: Arc::new(crate::pan189::Pan189Login::default()),
+            pan139_client: Arc::new(crate::pan139::Pan139Client::new()),
+            guangya_client: Arc::new(crate::guangya::GuangyaClient::new()?),
+            guangya_login: Arc::new(crate::guangya::GuangyaLogin::default()),
+            thunder_client: Arc::new(crate::thunder::ThunderClient::new()?),
         })
     }
     pub fn with_web_login(mut self, provider: Arc<dyn crate::web_login::WebLoginProvider>) -> Self {
@@ -1438,109 +1464,448 @@ impl PluginManager {
     /// WebHome 网盘状态（夸克先行）：`{configured, login, state, label}`。
     /// 有 cookie 时探测一次有效性并更新 `checked_at`；探测失败即“已失效”。
     /// 只返回状态，token 值绝不经此返回。
+    /// WebHome 网盘各盘状态：`{ providers: [...] }`，每项
+    /// `{provider, configured, login, state, label}`。只列已接的盘
+    /// （夸克、UC、百度、115、123、189、139）；未接的盘前端按静态列表显示“待接”，不调后端。
     pub async fn webhome_pan_status(&self) -> Result<Value> {
+        let mut providers = Vec::new();
+        for provider in ["quark", "uc", "baidu", "pan115", "pan123", "pan189", "pan139", "guangya", "thunder"] {
+            providers.push(self.pan_provider_status(provider).await);
+        }
+        Ok(json!({ "providers": providers }))
+    }
+
+    /// 单个盘的状态（内部用）：无 cookie → 未配置；有 cookie 则探测一次
+    /// 有效性并更新 `checked_at`，只返回状态、不返回 token 值。
+    /// 取一个可用的 189 Cookie：现 Cookie 有效就用，否则 refreshCookie，
+    /// 再否则用存的账号密码自动重登；换了新 Cookie 时存回文件。返回 None
+    /// 表示无 Cookie 且无法恢复（需要短信验证时也返回 None，调用方回落）。
+    async fn pan189_ensure_cookie(&self) -> Option<String> {
         let tokens = crate::webhome_pan::load(&self.root);
-        let q = tokens.quark();
-        if !q.has_cookie() {
-            return Ok(json!({
-                "provider": "quark",
+        let entry = tokens.pan189().clone();
+        match self.pan189_client.ensure_cookie(&entry).await {
+            Ok((cookie, is_new)) => {
+                if is_new {
+                    let mut tokens = tokens;
+                    if let Some(e) = tokens.providers.get_mut("pan189") {
+                        e.cookie = Some(cookie.clone());
+                    }
+                    let _ = crate::webhome_pan::save(&self.root, &tokens);
+                }
+                Some(cookie)
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// 取迅雷 config（`ensureFreshLoginDevice()`）：读存的 config JSON，
+    /// 设备缺失/无效时重置三元组并存回文件（token/SMS 字段一并清空）。
+    async fn thunder_config(&self) -> crate::thunder::ThunderConfig {
+        let tokens = crate::webhome_pan::load(&self.root);
+        let entry = tokens.thunder().clone();
+        let mut config = entry
+            .cookie
+            .as_deref()
+            .and_then(crate::thunder::ThunderConfig::from_json)
+            .unwrap_or_default();
+        if !config.is_valid_device() {
+            config.reset_device();
+            self.save_thunder_config(&config);
+        }
+        config
+    }
+
+    /// 把迅雷 config JSON 写回文件（token/SMS/captcha_token 有变时调）。
+    fn save_thunder_config(&self, config: &crate::thunder::ThunderConfig) {
+        let mut tokens = crate::webhome_pan::load(&self.root);
+        let entry = tokens.providers.entry("thunder".to_string()).or_default();
+        entry.cookie = Some(config.to_json());
+        let _ = crate::webhome_pan::save(&self.root, &tokens);
+    }
+
+    /// 取一个可用的光雅 token：读存的 token JSON，过期先刷新，
+    /// 刷新出的新 token（含回填的 kaiser_folder）存回文件。返回 None
+    /// 表示无 token 或已过期且无法刷新。
+    async fn guangya_token(&self) -> Option<crate::guangya::GuangyaToken> {
+        let tokens = crate::webhome_pan::load(&self.root);
+        let entry = tokens.guangya().clone();
+        let token_json = entry.cookie.clone()?;
+        let token = crate::guangya::GuangyaToken::from_json(&token_json)?;
+        if token.access_token.is_empty() {
+            return None;
+        }
+        if token.is_expired() {
+            if token.refresh_token.is_empty() {
+                return None;
+            }
+            let new_token = self.guangya_client.refresh_token(&token).await.ok()?;
+            let mut tokens = crate::webhome_pan::load(&self.root);
+            if let Some(e) = tokens.providers.get_mut("guangya") {
+                e.cookie = Some(new_token.to_json());
+            }
+            let _ = crate::webhome_pan::save(&self.root, &tokens);
+            return Some(new_token);
+        }
+        Some(token)
+    }
+
+    /// 取一个可用的 139 session：读存的 session JSON，快过期先刷新，
+    /// 刷新出的新 session 存回文件。返回 None 表示无 session 或已失效。
+    async fn pan139_session(&self) -> Option<crate::pan139::Pan139Session> {
+        let tokens = crate::webhome_pan::load(&self.root);
+        let entry = tokens.pan139().clone();
+        let session_json = entry.cookie.clone()?;
+        let session = crate::pan139::Pan139Session::from_json(&session_json)?;
+        if !session.is_valid() {
+            return None;
+        }
+        if session.is_near_expiry() {
+            let device = self.pan139_device().await;
+            if let Ok(new_session) = self.pan139_client.refresh(&device, &session).await {
+                let mut tokens = crate::webhome_pan::load(&self.root);
+                if let Some(e) = tokens.providers.get_mut("pan139") {
+                    e.cookie = Some(new_session.to_json());
+                }
+                let _ = crate::webhome_pan::save(&self.root, &tokens);
+                return Some(new_session);
+            }
+        }
+        Some(session)
+    }
+
+    /// 取 139 的设备指纹：有存的就用；没有就随机生成一台并存回文件
+    /// （一旦生成就不能换，否则 session 作废）。
+    async fn pan139_device(&self) -> crate::pan139::Pan139Device {
+        let tokens = crate::webhome_pan::load(&self.root);
+        if let Some(device_json) = tokens.pan139().device.clone() {
+            if let Some(device) = crate::pan139::Pan139Device::from_json(&device_json) {
+                return device;
+            }
+        }
+        let device = crate::pan139::Pan139Device::generate();
+        let mut tokens = crate::webhome_pan::load(&self.root);
+        let entry = tokens.providers.entry("pan139".to_string()).or_default();
+        entry.device = Some(device.to_json());
+        let _ = crate::webhome_pan::save(&self.root, &tokens);
+        device
+    }
+
+    /// 取一个可用的 123 token：存的 token 有效就用，过期用存的账号密码
+    /// 重登，重登出的新 token 存回文件。返回 None 表示无 token 且无法重登。
+    async fn pan123_token(&self) -> Option<String> {
+        let tokens = crate::webhome_pan::load(&self.root);
+        let entry = tokens.pan123().clone();
+        match self.pan123_client.ensure_token(&entry).await {
+            Ok(Some((token, is_new))) => {
+                if is_new {
+                    let mut tokens = tokens;
+                    if let Some(e) = tokens.providers.get_mut("pan123") {
+                        e.cookie = Some(token.clone());
+                    }
+                    let _ = crate::webhome_pan::save(&self.root, &tokens);
+                }
+                Some(token)
+            }
+            _ => None,
+        }
+    }
+
+    async fn pan_provider_status(&self, provider: &str) -> Value {
+        let (name, label) = match provider {
+            "quark" => ("quark", "夸克 Cookie"),
+            "uc" => ("uc", "UC Cookie"),
+            "baidu" => ("baidu", "百度 Cookie"),
+            "pan115" => ("pan115", "115 Cookie"),
+            "pan123" => ("pan123", "123 账号"),
+            "pan189" => ("pan189", "天翼 Cookie"),
+            "pan139" => ("pan139", "移动云盘"),
+            "guangya" => ("guangya", "光雅 Token"),
+            "thunder" => ("thunder", "迅雷配置"),
+            _ => return json!({ "provider": provider, "configured": false, "login": false, "state": "未配置", "label": provider }),
+        };
+        let tokens = crate::webhome_pan::load(&self.root);
+        let entry = match provider {
+            "quark" => tokens.quark().clone(),
+            "uc" => tokens.uc().clone(),
+            "baidu" => tokens.baidu().clone(),
+            "pan115" => tokens.pan115().clone(),
+            "pan123" => tokens.pan123().clone(),
+            "pan139" => tokens.pan139().clone(),
+            "guangya" => tokens.guangya().clone(),
+            "thunder" => tokens.thunder().clone(),
+            _ => tokens.pan189().clone(),
+        };
+        if !entry.has_cookie() {
+            return json!({
+                "provider": name,
                 "configured": false,
                 "login": false,
                 "state": "未配置",
-                "label": "夸克 Cookie",
-            }));
+                "label": label,
+            });
         }
-        let cookie = q.cookie.clone().unwrap_or_default();
-        let ok = self.quark_client.check_cookie(&cookie).await;
-        let mut tokens = tokens;
-        if let Some(entry) = tokens.providers.get_mut("quark") {
-            entry.checked_at = Some(crate::store::now());
+        let cookie = entry.cookie.clone().unwrap_or_default();
+        let ok = match provider {
+            "quark" => self.quark_client.check_cookie(&cookie).await,
+            "uc" => self.uc_client.check_cookie(&cookie).await,
+            "baidu" => self.baidu_client.check_cookie(&cookie).await,
+            "pan115" => self.pan115_client.check_cookie(&cookie).await,
+            "pan189" => self.pan189_client.check_cookie(&cookie).await,
+            "pan139" => {
+                // 139 的 cookie 字段存的是 session JSON；只做有效性判定，
+                // 不在这里刷新（刷新在解析时 ensure_session 里做）。
+                match crate::pan139::Pan139Session::from_json(&cookie) {
+                    Some(s) => s.is_valid(),
+                    None => false,
+                }
+            }
+            "guangya" => {
+                // 光雅的 cookie 字段存的是 token JSON；状态探测调 /v1/user/me。
+                match crate::guangya::GuangyaToken::from_json(&cookie) {
+                    Some(t) => self.guangya_client.check_login(&t).await,
+                    None => false,
+                }
+            }
+            "thunder" => {
+                // 迅雷的 cookie 字段存的是 config JSON；状态只做本地判定
+                // （有 accessToken 与 refreshToken 且设备有效），不发请求。
+                match crate::thunder::ThunderConfig::from_json(&cookie) {
+                    Some(c) => c.is_configured(),
+                    None => false,
+                }
+            }
+            _ => match self.pan123_token().await {
+                Some(token) => self.pan123_client.validate_token(&token).await,
+                None => false,
+            },
+        };
+        // 重新读一遍再写 checked_at：123 的 pan123_token() 可能在上面
+        // 刚重登并存回了新 token，直接用开头读的那份会把新 token 覆盖掉。
+        let mut tokens = crate::webhome_pan::load(&self.root);
+        if let Some(e) = tokens.providers.get_mut(provider) {
+            e.checked_at = Some(crate::store::now());
         }
         let _ = crate::webhome_pan::save(&self.root, &tokens);
         if ok {
-            let member = tokens
-                .quark()
-                .member_type
-                .clone()
-                .unwrap_or_default();
+            let member = entry.member_type.clone().unwrap_or_default();
             let state = if member.is_empty() {
                 "已登录".to_string()
             } else {
                 format!("已登录 {member}")
             };
-            Ok(json!({
-                "provider": "quark",
+            json!({
+                "provider": name,
                 "configured": true,
                 "login": true,
                 "state": state,
-                "label": "夸克 Cookie",
-            }))
+                "label": label,
+            })
         } else {
-            Ok(json!({
-                "provider": "quark",
+            json!({
+                "provider": name,
                 "configured": true,
                 "login": false,
                 "state": "已失效",
-                "label": "夸克 Cookie",
-            }))
+                "label": label,
+            })
         }
     }
 
-    /// 开始夸克扫码登录：返回 `{taskId, qrUrl, qrImage}`（qrImage 是 PNG
+    /// 开始扫码登录：返回 `{taskId, qrUrl, qrImage}`（qrImage 是 SVG
     /// data URL，前端直接展示）。二维码 5 分钟过期，前端每 1500 ms 轮询。
-    pub async fn webhome_pan_login_start(&self) -> Result<Value> {
-        let (task_id, qr_url, qr_image) = self
-            .quark_client
-            .start_login(&self.quark_login)
-            .await?;
+    pub async fn webhome_pan_login_start(&self, provider: &str) -> Result<Value> {
+        let (task_id, qr_url, qr_image) = match provider {
+            "quark" => {
+                self.quark_client
+                    .start_login(&self.quark_login)
+                    .await?
+            }
+            "uc" => self.uc_client.start_login(&self.uc_login).await?,
+            "baidu" => self.baidu_client.start_login(&self.baidu_login).await?,
+            "pan115" => self.pan115_client.start_login(&self.pan115_login).await?,
+            "pan189" => self.pan189_client.start_login(&self.pan189_login).await?,
+            "guangya" => self.guangya_client.start_login(&self.guangya_login).await?,
+            _ => return Err(PluginError::invalid("暂不支持该网盘")),
+        };
         Ok(json!({ "taskId": task_id, "qrUrl": qr_url, "qrImage": qr_image }))
     }
 
     /// 轮询一次扫码状态：`{status, terminal, msg}`。成功时把 cookie 与
     /// 会员类型存下来，`terminal` 为真即停止轮询。
-    pub async fn webhome_pan_login_poll(&self, task_id: &str) -> Result<Value> {
-        let (poll, cookie) = self
-            .quark_client
-            .poll_login(&self.quark_login, task_id)
-            .await?;
-        let status = poll.as_str();
-        let terminal = matches!(
-            poll,
-            crate::quark::LoginPoll::Success
-                | crate::quark::LoginPoll::Expired
-                | crate::quark::LoginPoll::Error
-        );
-        if poll == crate::quark::LoginPoll::Success {
-            if let Some(cookie) = cookie {
-                let member_type = self.quark_client.member_type(&cookie).await;
+    pub async fn webhome_pan_login_poll(
+        &self,
+        provider: &str,
+        task_id: &str,
+    ) -> Result<Value> {
+        let (status, terminal, cookie, msg) = match provider {
+            "quark" => {
+                let (poll, cookie) = self
+                    .quark_client
+                    .poll_login(&self.quark_login, task_id)
+                    .await?;
+                let status = poll.as_str();
+                let terminal = matches!(
+                    poll,
+                    crate::quark::LoginPoll::Success
+                        | crate::quark::LoginPoll::Expired
+                        | crate::quark::LoginPoll::Error
+                );
+                let msg = match poll {
+                    crate::quark::LoginPoll::Waiting => "等待夸克 App 扫码确认",
+                    crate::quark::LoginPoll::Expired => "二维码已过期，请重新生成",
+                    crate::quark::LoginPoll::Error => "登录任务不存在或已结束",
+                    crate::quark::LoginPoll::Success => "夸克 Cookie 已成功配置",
+                };
+                (status, terminal, cookie.map(|c| (c, None)), msg)
+            }
+            "uc" => {
+                let (poll, cookie) = self
+                    .uc_client
+                    .poll_login(&self.uc_login, task_id)
+                    .await?;
+                let status = poll.as_str();
+                let terminal = matches!(
+                    poll,
+                    crate::uc::LoginPoll::Success
+                        | crate::uc::LoginPoll::Expired
+                        | crate::uc::LoginPoll::Error
+                );
+                let msg = match poll {
+                    crate::uc::LoginPoll::Waiting => "等待 UC 浏览器 App 扫码确认",
+                    crate::uc::LoginPoll::Expired => "二维码已过期，请重新生成",
+                    crate::uc::LoginPoll::Error => "登录任务不存在或已结束",
+                    crate::uc::LoginPoll::Success => "UC Cookie 已成功配置",
+                };
+                (status, terminal, cookie.map(|c| (c, None)), msg)
+            }
+            "baidu" => {
+                let (poll, cookie) = self
+                    .baidu_client
+                    .poll_login(&self.baidu_login, task_id)
+                    .await?;
+                let status = poll.as_str();
+                let terminal = matches!(
+                    poll,
+                    crate::baidu::LoginPoll::Success
+                        | crate::baidu::LoginPoll::Expired
+                        | crate::baidu::LoginPoll::Error
+                );
+                let msg = match poll {
+                    crate::baidu::LoginPoll::Waiting => "等待百度 App 扫码确认",
+                    crate::baidu::LoginPoll::Expired => "二维码已过期，请重新生成",
+                    crate::baidu::LoginPoll::Error => "登录任务不存在或已结束",
+                    crate::baidu::LoginPoll::Success => "百度 Cookie 已成功配置",
+                };
+                (status, terminal, cookie.map(|c| (c, None)), msg)
+            }
+            "pan115" => {
+                let (poll, cookie) = self
+                    .pan115_client
+                    .poll_login(&self.pan115_login, task_id)
+                    .await?;
+                let status = poll.as_str();
+                let terminal = matches!(
+                    poll,
+                    crate::pan115::LoginPoll::Success
+                        | crate::pan115::LoginPoll::Expired
+                        | crate::pan115::LoginPoll::Error
+                );
+                let msg = match poll {
+                    crate::pan115::LoginPoll::Waiting => "等待 115 App 扫码确认",
+                    crate::pan115::LoginPoll::Expired => "二维码已过期，请重新生成",
+                    crate::pan115::LoginPoll::Error => "登录任务不存在或已结束",
+                    crate::pan115::LoginPoll::Success => "115 Cookie 已成功配置",
+                };
+                (status, terminal, cookie.map(|c| (c, None)), msg)
+            }
+            "pan189" => {
+                let (poll, cookies) = self
+                    .pan189_client
+                    .poll_login(&self.pan189_login, task_id)
+                    .await?;
+                let status = poll.as_str();
+                let terminal = matches!(
+                    poll,
+                    crate::pan189::LoginPoll::Success
+                        | crate::pan189::LoginPoll::Expired
+                        | crate::pan189::LoginPoll::Error
+                );
+                let msg = match poll {
+                    crate::pan189::LoginPoll::Waiting => "等待天翼云盘 App 扫码确认",
+                    crate::pan189::LoginPoll::Expired => "二维码已过期，请重新生成",
+                    crate::pan189::LoginPoll::Error => "登录任务不存在或已结束",
+                    crate::pan189::LoginPoll::Success => "天翼 Cookie 已成功配置",
+                };
+                // 189 扫码成功时除 Cookie 外还有一份 refreshCookie（刷新用），
+                // 存在 cookie 字段外的 refresh_cookie 里。
+                let cookie = cookies.map(|(c, r)| (c, Some(r)));
+                (status, terminal, cookie, msg)
+            }
+            "guangya" => {
+                let (poll, token, _) = self
+                    .guangya_client
+                    .poll_login(&self.guangya_login, task_id)
+                    .await;
+                let status = poll.as_str();
+                let terminal = matches!(
+                    poll,
+                    crate::guangya::LoginPoll::Success
+                        | crate::guangya::LoginPoll::Expired
+                        | crate::guangya::LoginPoll::Error
+                );
+                let msg = match poll {
+                    crate::guangya::LoginPoll::Waiting => "等待光雅 App 扫码确认",
+                    crate::guangya::LoginPoll::Expired => "二维码已过期，请重新生成",
+                    crate::guangya::LoginPoll::Error => "登录任务不存在或已结束",
+                    crate::guangya::LoginPoll::Success => "光雅 Token 已成功配置",
+                };
+                // 光雅扫码成功时存的是 token JSON（进 cookie 字段）。
+                let cookie = token.map(|t| (t.to_json(), None));
+                (status, terminal, cookie, msg)
+            }
+            _ => return Err(PluginError::invalid("暂不支持该网盘")),
+        };
+        if status == "success" {
+            if let Some((cookie, refresh_cookie)) = cookie {
+                let member_type = match provider {
+                    "quark" => self.quark_client.member_type(&cookie).await,
+                    "uc" => self.uc_client.member_type(&cookie).await,
+                    // 百度、115、189 没有单独的会员类型接口，状态只显示“已登录”。
+                    _ => None,
+                };
                 let mut tokens = crate::webhome_pan::load(&self.root);
-                let entry = tokens.providers.entry("quark".to_string()).or_default();
+                let entry = tokens.providers.entry(provider.to_string()).or_default();
                 entry.cookie = Some(cookie);
                 entry.member_type = member_type;
                 entry.checked_at = Some(crate::store::now());
+                // 189 扫码成功时还带一份 refreshCookie（刷新用）。
+                if refresh_cookie.is_some() {
+                    entry.refresh_cookie = refresh_cookie;
+                }
                 crate::webhome_pan::save(&self.root, &tokens)?;
             }
-            return Ok(json!({
-                "status": status,
-                "terminal": terminal,
-                "msg": "夸克 Cookie 已成功配置",
-            }));
         }
-        let msg = match poll {
-            crate::quark::LoginPoll::Waiting => "等待夸克 App 扫码确认",
-            crate::quark::LoginPoll::Expired => "二维码已过期，请重新生成",
-            crate::quark::LoginPoll::Error => "登录任务不存在或已结束",
-            crate::quark::LoginPoll::Success => unreachable!(),
-        };
-        Ok(json!({ "status": status, "terminal": terminal, "msg": msg }))
+        Ok(json!({
+            "status": status,
+            "terminal": terminal,
+            "msg": msg,
+        }))
     }
 
     /// 取消扫码登录任务。
-    pub fn webhome_pan_login_cancel(&self, task_id: &str) {
-        self.quark_client.cancel_login(&self.quark_login, task_id);
+    pub fn webhome_pan_login_cancel(&self, provider: &str, task_id: &str) {
+        match provider {
+            "quark" => self.quark_client.cancel_login(&self.quark_login, task_id),
+            "uc" => self.uc_client.cancel_login(&self.uc_login, task_id),
+            "baidu" => self.baidu_client.cancel_login(&self.baidu_login, task_id),
+            "pan115" => self.pan115_client.cancel_login(&self.pan115_login, task_id),
+            "pan189" => self.pan189_client.cancel_login(&self.pan189_login, task_id),
+            "guangya" => self.guangya_client.cancel_login(&self.guangya_login, task_id),
+            _ => {}
+        }
     }
 
-    /// 手动保存凭据字段（夸克先行：字段 `cookie`）。空串表示清除该字段。
+    /// 手动保存凭据字段（夸克、UC、百度、115：字段 `cookie`）。空串表示清除该字段。
     /// 只返回是否已配置，不返回 token 值。
     pub async fn webhome_pan_credential_set(
         &self,
@@ -1548,12 +1913,12 @@ impl PluginManager {
         field: &str,
         value: &str,
     ) -> Result<Value> {
-        if provider != "quark" || field != "cookie" {
+        if !matches!(provider, "quark" | "uc" | "baidu" | "pan115") || field != "cookie" {
             return Err(PluginError::invalid("暂不支持该网盘或字段"));
         }
         let value = value.trim().to_string();
         let mut tokens = crate::webhome_pan::load(&self.root);
-        let entry = tokens.providers.entry("quark".to_string()).or_default();
+        let entry = tokens.providers.entry(provider.to_string()).or_default();
         if value.is_empty() {
             entry.cookie = None;
             entry.member_type = None;
@@ -1561,23 +1926,201 @@ impl PluginManager {
             entry.cookie = Some(value);
             // 手动粘贴后顺手取一次会员类型（失败不报错，状态页会再探测）。
             if let Some(cookie) = entry.cookie.clone() {
-                entry.member_type = self.quark_client.member_type(&cookie).await;
+                entry.member_type = match provider {
+                    "quark" => self.quark_client.member_type(&cookie).await,
+                    "uc" => self.uc_client.member_type(&cookie).await,
+                    _ => None,
+                };
             }
             entry.checked_at = Some(crate::store::now());
         }
         crate::webhome_pan::save(&self.root, &tokens)?;
-        Ok(json!({ "configured": tokens.quark().has_cookie() }))
+        let configured = match provider {
+            "quark" => tokens.quark().has_cookie(),
+            "uc" => tokens.uc().has_cookie(),
+            "baidu" => tokens.baidu().has_cookie(),
+            _ => tokens.pan115().has_cookie(),
+        };
+        Ok(json!({ "configured": configured }))
     }
 
-    /// 清除凭据字段（夸克先行：字段 `cookie`，清除即整个夸克登录态清掉）。
+    /// 账号密码登录（123、189 这种无扫码或扫码之外另有账号登录的盘）：
+    /// 成功才存账号、密码、token；失败不改已存状态（避免一次输错把能用
+    /// 的 token 顶掉）。189 需要短信二验时返回 `{sms: true, mobile}`，
+    /// 调用方让用户输码后走 `webhome_pan_sms_submit`。
+    /// 只返回是否已配置，不返回 token 值。
+    pub async fn webhome_pan_account_login(
+        &self,
+        provider: &str,
+        account: &str,
+        password: &str,
+    ) -> Result<Value> {
+        if account.trim().is_empty() || password.trim().is_empty() {
+            return Err(PluginError::invalid("账号和密码都不能为空"));
+        }
+        match provider {
+            "pan123" => {
+                let token = self.pan123_client.sign_in(account, password).await?;
+                let mut tokens = crate::webhome_pan::load(&self.root);
+                let entry = tokens.providers.entry("pan123".to_string()).or_default();
+                entry.account = Some(account.to_string());
+                entry.password = Some(password.to_string());
+                entry.cookie = Some(token);
+                entry.checked_at = Some(crate::store::now());
+                crate::webhome_pan::save(&self.root, &tokens)?;
+                Ok(json!({ "configured": true }))
+            }
+            "pan189" => {
+                match self.pan189_client.account_login(account, password).await? {
+                    crate::pan189::AccountLoginOutcome::Success(cookie) => {
+                        let mut tokens = crate::webhome_pan::load(&self.root);
+                        let entry = tokens.providers.entry("pan189".to_string()).or_default();
+                        entry.account = Some(account.to_string());
+                        entry.password = Some(password.to_string());
+                        entry.cookie = Some(cookie);
+                        entry.checked_at = Some(crate::store::now());
+                        crate::webhome_pan::save(&self.root, &tokens)?;
+                        Ok(json!({ "configured": true }))
+                    }
+                    crate::pan189::AccountLoginOutcome::NeedsSms(pending) => {
+                        // 先把账号密码存下来（服务端已认了这组账号密码才发短信），
+                        // 等短信验证成功后只补 Cookie。
+                        let mut tokens = crate::webhome_pan::load(&self.root);
+                        let entry = tokens.providers.entry("pan189".to_string()).or_default();
+                        entry.account = Some(account.to_string());
+                        entry.password = Some(password.to_string());
+                        crate::webhome_pan::save(&self.root, &tokens)?;
+                        Ok(json!({ "sms": true, "mobile": pending.mobile }))
+                    }
+                }
+            }
+            _ => Err(PluginError::invalid("暂不支持该网盘的账号登录")),
+        }
+    }
+
+    /// 短信二验提交（189 账号密码登录返回 sms:true 后用）：输 6 位短信码，
+    /// 成功存 Cookie + 账号密码。
+    pub async fn webhome_pan_sms_submit(
+        &self,
+        provider: &str,
+        mobile: &str,
+        code: &str,
+    ) -> Result<Value> {
+        if provider != "pan189" {
+            return Err(PluginError::invalid("暂不支持该网盘的短信验证"));
+        }
+        if code.trim().is_empty() {
+            return Err(PluginError::invalid("短信验证码不能为空"));
+        }
+        let cookie = self.pan189_client.submit_sms(mobile, code).await?;
+        let mut tokens = crate::webhome_pan::load(&self.root);
+        let entry = tokens.providers.entry("pan189".to_string()).or_default();
+        entry.cookie = Some(cookie);
+        entry.checked_at = Some(crate::store::now());
+        crate::webhome_pan::save(&self.root, &tokens)?;
+        Ok(json!({ "configured": true }))
+    }
+
+    /// 139 短信验证码发送（手机号短信登录唯一入口）：先走免滑块 AES，
+    /// 触发风控改走滑块路；滑块路仍触发时返回 `{captcha: true, captchaUrl}`，
+    /// 前端打开滑块页让人滑（滑完收头那一步目前未实现，见 pan139.rs）。
+    /// 光雅、迅雷也走这条 IPC：光雅是发码 4 步里的前两步
+    /// （captcha 初始化 → 发码），中间态存进程内（10 分钟 TTL）；
+    /// 迅雷是 sequenceNo `1000003` 发码，`creditkey/token/deviceid`
+    /// 三个中间值存进 config 文件。
+    pub async fn webhome_pan_sms_send(&self, provider: &str, phone: &str) -> Result<Value> {
+        match provider {
+            "pan139" => {
+                let device = self.pan139_device().await;
+                match self.pan139_client.send_sms(&device, phone).await? {
+                    crate::pan139::SmsOutcome::Sent => Ok(json!({ "sent": true })),
+                    crate::pan139::SmsOutcome::Captcha { captcha_url } => {
+                        Ok(json!({ "captcha": true, "captchaUrl": captcha_url }))
+                    }
+                }
+            }
+            "guangya" => {
+                self.guangya_client.send_sms(phone).await?;
+                Ok(json!({ "sent": true }))
+            }
+            "thunder" => {
+                let config = self.thunder_config().await;
+                let new_config = self.thunder_client.send_sms(&config, phone).await?;
+                self.save_thunder_config(&new_config);
+                Ok(json!({ "sent": true }))
+            }
+            _ => Err(PluginError::invalid("暂不支持该网盘的短信登录")),
+        }
+    }
+
+    /// 139 短信验证码登录：6 位码换 session，存进 139 项的 `cookie` 字段
+    /// （存的是 session JSON，不是 Cookie）。成功返回 `{configured: true}`。
+    /// 光雅也走这条 IPC：校验 → 登录，成功把 token JSON 存进 guangya 项
+    /// 的 `cookie` 字段。迅雷也走这条 IPC：sequenceNo `1000004` 登录 +
+    /// 换 token，成功把更新后的 config JSON 存进 thunder 项的 `cookie` 字段。
+    pub async fn webhome_pan_sms_login(
+        &self,
+        provider: &str,
+        phone: &str,
+        code: &str,
+    ) -> Result<Value> {
+        match provider {
+            "pan139" => {
+                let device = self.pan139_device().await;
+                let session = self
+                    .pan139_client
+                    .login(&device, phone, code, None)
+                    .await?;
+                let mut tokens = crate::webhome_pan::load(&self.root);
+                let entry = tokens.providers.entry("pan139".to_string()).or_default();
+                entry.cookie = Some(session.to_json());
+                entry.checked_at = Some(crate::store::now());
+                crate::webhome_pan::save(&self.root, &tokens)?;
+                Ok(json!({ "configured": true }))
+            }
+            "guangya" => {
+                let token = self.guangya_client.login_sms(phone, code).await?;
+                let mut tokens = crate::webhome_pan::load(&self.root);
+                let entry = tokens.providers.entry("guangya".to_string()).or_default();
+                entry.cookie = Some(token.to_json());
+                entry.checked_at = Some(crate::store::now());
+                crate::webhome_pan::save(&self.root, &tokens)?;
+                Ok(json!({ "configured": true }))
+            }
+            "thunder" => {
+                let config = self.thunder_config().await;
+                let new_config = self.thunder_client.login_sms(&config, phone, code).await?;
+                let mut tokens = crate::webhome_pan::load(&self.root);
+                let entry = tokens.providers.entry("thunder".to_string()).or_default();
+                entry.cookie = Some(new_config.to_json());
+                entry.checked_at = Some(crate::store::now());
+                crate::webhome_pan::save(&self.root, &tokens)?;
+                Ok(json!({ "configured": true }))
+            }
+            _ => Err(PluginError::invalid("暂不支持该网盘的短信登录")),
+        }
+    }
+
+    /// 清除凭据字段（夸克、UC、百度、115、123、189、139、光雅、迅雷：字段 `cookie`，
+    /// 清除即整个盘登录态清掉；123、189 还会同时清掉存的账号密码，189 还清
+    /// refreshCookie；139 清掉 session JSON，设备指纹保留——换设备会让
+    /// 旧 session 作废，清除登录不应连设备一起换；迅雷清掉整个 config JSON，
+    /// 下次登录会重新生成设备三元组）。
     pub async fn webhome_pan_credential_clear(&self, provider: &str, field: &str) -> Result<Value> {
-        if provider != "quark" || field != "cookie" {
+        if !matches!(provider, "quark" | "uc" | "baidu" | "pan115" | "pan123" | "pan189" | "pan139" | "guangya" | "thunder") || field != "cookie" {
             return Err(PluginError::invalid("暂不支持该网盘或字段"));
         }
         let mut tokens = crate::webhome_pan::load(&self.root);
-        if let Some(entry) = tokens.providers.get_mut("quark") {
+        if let Some(entry) = tokens.providers.get_mut(provider) {
             entry.cookie = None;
             entry.member_type = None;
+            if provider == "pan123" || provider == "pan189" {
+                entry.account = None;
+                entry.password = None;
+            }
+            if provider == "pan189" {
+                entry.refresh_cookie = None;
+            }
         }
         crate::webhome_pan::save(&self.root, &tokens)?;
         Ok(json!({ "configured": false }))
@@ -1627,6 +2170,349 @@ impl PluginManager {
         let _ = save_dir_id;
         let media = self
             .prepare_direct(plugin_id, &url, resolved.headers)
+            .await
+            .ok()?;
+        Some((media, None))
+    }
+
+    /// WebHome UC 分享链直解析（宿主侧，不走猫源）：与夸克同构，UC 分享
+    /// 链形如 `drive.uc.cn/s/<id>`，不支持提取码。无 token、非 UC 链、
+    /// 解析失败时返回 None，调用方回落到猫源 push 站 / 应用内浏览器。
+    pub async fn resolve_uc_share(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        share_url: &str,
+    ) -> Option<(crate::media::PreparedMedia, Option<String>)> {
+        let tokens = crate::webhome_pan::load(&self.root);
+        let u = tokens.uc();
+        let cookie = u.cookie.clone().filter(|c| !c.trim().is_empty())?;
+        // 只处理 UC 分享链。
+        let share_id = {
+            let re = regex::Regex::new(r"(?i)drive\.uc\.cn/s/([A-Za-z0-9]+)").ok()?;
+            re.captures(share_url)?.get(1)?.as_str().to_string()
+        };
+        let save_dir_id = u.save_dir_id.clone();
+        let resolved = self
+            .uc_client
+            .resolve_share(&share_id, &cookie, save_dir_id.as_deref())
+            .await
+            .ok()?;
+        // 原画优先用下载地址（原文件），没有再用转码地址。
+        let url = resolved
+            .download_url
+            .clone()
+            .or(resolved.play_url.clone())?;
+        let _ = save_dir_id;
+        let media = self
+            .prepare_direct(plugin_id, &url, resolved.headers)
+            .await
+            .ok()?;
+        Some((media, None))
+    }
+
+    /// WebHome 百度分享链直解析（宿主侧，不走猫源）：JSONP 扫码登录的
+    /// BDUSS 会话 + share/transfer 转存 + mediainfo 取 dlink，10 秒后
+    /// 删转存件。百度链形如 `pan.baidu.com/s/1<id>`，提取码只从 URL 的
+    /// `?pwd=` 取（页面已把 password 拼进链）。无 token、非百度链、
+    /// 解析失败时返回 None，调用方回落到猫源 push 站 / 应用内浏览器。
+    pub async fn resolve_baidu_share(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        share_url: &str,
+        passcode: &str,
+    ) -> Option<(crate::media::PreparedMedia, Option<String>)> {
+        let tokens = crate::webhome_pan::load(&self.root);
+        let b = tokens.baidu();
+        let cookie = b.cookie.clone().filter(|c| !c.trim().is_empty())?;
+        // 只处理百度分享链。
+        let is_baidu = {
+            let re = regex::Regex::new(r"(?i)pan\.baidu\.com/s/").ok()?;
+            re.is_match(share_url)
+        };
+        if !is_baidu {
+            return None;
+        }
+        let url = if !passcode.is_empty() && !share_url.contains("pwd=") {
+            let encoded: String =
+                url::form_urlencoded::byte_serialize(passcode.as_bytes()).collect();
+            let sep = if share_url.contains('?') { '&' } else { '?' };
+            format!("{share_url}{sep}pwd={encoded}")
+        } else {
+            share_url.to_string()
+        };
+        let resolved = self.baidu_client.resolve_share(&url, &cookie).await.ok()?;
+        // 原画优先用下载地址（原文件），没有再用转码地址。
+        let play_url = resolved
+            .download_url
+            .clone()
+            .or(resolved.play_url.clone())?;
+        let media = self
+            .prepare_direct(plugin_id, &play_url, resolved.headers)
+            .await
+            .ok()?;
+        Some((media, None))
+    }
+
+    /// WebHome 115 分享链直解析（宿主侧，不走猫源）：不转存，列目录找首个
+    /// 可播文件，downurl（RSA-1024 加解密）取原画直链。115 链形如
+    /// `115.com/s/<码>`，提取码只从 URL 的 `?password=` / `?pwd=` /
+    /// `?passcode=` / `?receive_code=` 取。无 token、非 115 链、解析失败
+    /// 时返回 None，调用方回落到猫源 push 站 / 应用内浏览器。
+    pub async fn resolve_pan115_share(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        share_url: &str,
+        passcode: &str,
+    ) -> Option<(crate::media::PreparedMedia, Option<String>)> {
+        let tokens = crate::webhome_pan::load(&self.root);
+        let p = tokens.pan115();
+        let cookie = p.cookie.clone().filter(|c| !c.trim().is_empty())?;
+        // 只处理 115 分享链。
+        let is_pan115 = {
+            let re = regex::Regex::new(r"(?i)(?:115\.com|115cdn\.com|115vod\.com|anxia\.com)/s/").ok()?;
+            re.is_match(share_url)
+        };
+        if !is_pan115 {
+            return None;
+        }
+        let url = if !passcode.is_empty() && !share_url.contains("password=") && !share_url.contains("pwd=") {
+            let encoded: String =
+                url::form_urlencoded::byte_serialize(passcode.as_bytes()).collect();
+            let sep = if share_url.contains('?') { '&' } else { '?' };
+            format!("{share_url}{sep}password={encoded}")
+        } else {
+            share_url.to_string()
+        };
+        let resolved = self.pan115_client.resolve_share(&url, &cookie).await.ok()?;
+        // 115 只给原画直链（download_url），没有转码地址。
+        let play_url = resolved.download_url.clone().or(resolved.play_url.clone())?;
+        let media = self
+            .prepare_direct(plugin_id, &play_url, resolved.headers)
+            .await
+            .ok()?;
+        Some((media, None))
+    }
+
+    /// WebHome 123 分享链直解析（宿主侧，不走猫源）：账号密码换 JWT，
+    /// 不转存，列目录找首个可播文件，download/info 取直链再 base64 解码。
+    /// 123 链形如 `www.123684.com/s/<码>`、`/123pan/<码>`，或
+    /// `<任意>.share.<任意>`。无 token、非 123 链、解析失败时返回 None，
+    /// 调用方回落到猫源 push 站 / 应用内浏览器。
+    pub async fn resolve_pan123_share(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        share_url: &str,
+        passcode: &str,
+    ) -> Option<(crate::media::PreparedMedia, Option<String>)> {
+        let token = self.pan123_token().await?;
+        // 只处理 123 分享链。
+        let is_pan123 = {
+            let re = regex::Regex::new(r"(?i)(?:123(?:684|865|912|592|pan)\.(?:com|cn)|[A-Za-z0-9]+\.share\.[A-Za-z0-9.-]+)/(?:s|123pan)/").ok()?;
+            re.is_match(share_url)
+        };
+        if !is_pan123 {
+            return None;
+        }
+        let url = if !passcode.is_empty() && !share_url.contains("pwd=") {
+            let encoded: String =
+                url::form_urlencoded::byte_serialize(passcode.as_bytes()).collect();
+            let sep = if share_url.contains('?') { '&' } else { '?' };
+            format!("{share_url}{sep}pwd={encoded}")
+        } else {
+            share_url.to_string()
+        };
+        let resolved = self.pan123_client.resolve_share(&url, &token).await.ok()?;
+        // 123 只给原画直链（download_url），没有转码地址。
+        let play_url = resolved.download_url.clone().or(resolved.play_url.clone())?;
+        let media = self
+            .prepare_direct(plugin_id, &play_url, resolved.headers)
+            .await
+            .ok()?;
+        Some((media, None))
+    }
+
+    /// WebHome 189 分享链直解析（宿主侧，不走猫源）：分享列表匿名，
+    /// 播放才要登录（Cookie → sessionKey → accessToken，两处 MD5 签名），
+    /// 无转存、无删除。189 链形如 `cloud.189.cn/t/<码>`、`/web/share?code=`。
+    /// 无 Cookie、非 189 链、解析失败时返回 None，调用方回落到猫源 push
+    /// 站 / 应用内浏览器。
+    pub async fn resolve_pan189_share(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        share_url: &str,
+        passcode: &str,
+    ) -> Option<(crate::media::PreparedMedia, Option<String>)> {
+        // 只处理 189 分享链。
+        let is_pan189 = {
+            let re = regex::Regex::new(r"(?i)https?://(?:cloud\.189\.cn|content\.21cn\.com)/").ok()?;
+            re.is_match(share_url)
+        };
+        if !is_pan189 {
+            return None;
+        }
+        let cookie = self.pan189_ensure_cookie().await?;
+        let url = if !passcode.is_empty() && !share_url.contains("pwd=") && !share_url.contains("accessCode=") {
+            let encoded: String =
+                url::form_urlencoded::byte_serialize(passcode.as_bytes()).collect();
+            let sep = if share_url.contains('?') { '&' } else { '?' };
+            format!("{share_url}{sep}accessCode={encoded}")
+        } else {
+            share_url.to_string()
+        };
+        let resolved = self.pan189_client.resolve_share(&url, &cookie).await.ok()?;
+        // 189 只给原画直链（download_url），没有转码地址。
+        let play_url = resolved.download_url.clone().or(resolved.play_url.clone())?;
+        let media = self
+            .prepare_direct(plugin_id, &play_url, resolved.headers)
+            .await
+            .ok()?;
+        Some((media, None))
+    }
+
+    /// WebHome 139 分享链直解析（宿主侧，不走猫源）：列表与极速匿名，
+    /// 原画要登录（`redrUrl`），无转存。无 session 时只走极速；原画失败
+    /// 也回落极速；`ydyp_` 加密形链不解析。全部失败返回 None，调用方
+    /// 回落到猫源 push 站 / 应用内浏览器。
+    pub async fn resolve_pan139_share(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        share_url: &str,
+        passcode: &str,
+    ) -> Option<(crate::media::PreparedMedia, Option<String>)> {
+        // 只处理 139 分享链（parse_share_url 本身做 host 门禁与 ydyp_ 排除）。
+        if crate::pan139::parse_share_url(share_url).is_none() {
+            return None;
+        }
+        let device = self.pan139_device().await;
+        let session = self.pan139_session().await;
+        // 提取码不在 URL 里时拼上（pan.play 传来的 password）。
+        let url = if !passcode.is_empty()
+            && !share_url.contains("pwd=")
+            && !share_url.contains("passcode=")
+        {
+            let encoded: String =
+                url::form_urlencoded::byte_serialize(passcode.as_bytes()).collect();
+            let sep = if share_url.contains('?') { '&' } else { '?' };
+            format!("{share_url}{sep}pwd={encoded}")
+        } else {
+            share_url.to_string()
+        };
+        let resolved = self
+            .pan139_client
+            .resolve_share(&device, &url, session.as_ref())
+            .await?;
+        let play_url = resolved.play_url.clone();
+        let media = self
+            .prepare_direct(plugin_id, &play_url, resolved.headers)
+            .await
+            .ok()?;
+        Some((media, None))
+    }
+
+    /// WebHome 光雅分享链直解析（宿主侧，不走猫源）：**必须转存**
+    /// （shareToken → 列表 → 转存到 Wexfnw → 等任务 → signedURL →
+    /// 60 秒后删除转存件）。光雅链形如 `guangyapan.com/s/<shareId>`，
+    /// 提取码参数名是 `code`（4 位）不是 `pwd`。
+    /// 无 token、非光雅链或解析失败时返回 None，调用方回落到猫源 push
+    /// 站 / 应用内浏览器。转存件删除后 token 里的 kaiser_folder 要
+    /// 存回（resolve_share 内部已更新 token，但这里要把回填的
+    /// kaiser_folder 写回文件）。
+    pub async fn resolve_guangya_share(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        share_url: &str,
+        passcode: &str,
+    ) -> Option<(crate::media::PreparedMedia, Option<String>)> {
+        // 只处理光雅分享链。
+        if crate::guangya::parse_share_url(share_url).is_none() {
+            return None;
+        }
+        let token = self.guangya_token().await?;
+        // 提取码不在 URL 里时拼上（pan.play 传来的 password，参数名 code）。
+        let url = if !passcode.is_empty() && !share_url.contains("code=") {
+            let encoded: String =
+                url::form_urlencoded::byte_serialize(passcode.as_bytes()).collect();
+            let sep = if share_url.contains('?') { '&' } else { '?' };
+            format!("{share_url}{sep}code={encoded}")
+        } else {
+            share_url.to_string()
+        };
+        let (resolved, fresh_token) = self
+            .guangya_client
+            .resolve_share(&url, &token)
+            .await
+            .ok()?;
+        // 把回填了 kaiser_folder 的 token 存回文件（下次解析省一次列根目录）。
+        let mut tokens = crate::webhome_pan::load(&self.root);
+        if let Some(e) = tokens.providers.get_mut("guangya") {
+            e.cookie = Some(fresh_token.to_json());
+        }
+        let _ = crate::webhome_pan::save(&self.root, &tokens);
+        let play_url = resolved.play_url.clone();
+        let media = self
+            .prepare_direct(plugin_id, &play_url, resolved.headers)
+            .await
+            .ok()?;
+        Some((media, None))
+    }
+
+    /// WebHome 迅雷分享链直解析（宿主侧，不走猫源）：**必须转存 +
+    /// 播后删除**（列表匿名 → 转存到 Wexfnw → 等就绪 →
+    /// `web_content_link` → 取到地址后删除转存件）。迅雷链形如
+    /// `pan.xunlei.com/s/<shareId>`，提取码参数名是 `pwd`（4–8 位）。
+    /// 无 config、非迅雷链或解析失败时返回 None，调用方回落到猫源 push
+    /// 站 / 应用内浏览器。解析中 config 里的 token/captcha_token
+    /// 可能被刷新，结束后把 config 写回文件。
+    pub async fn resolve_thunder_share(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        share_url: &str,
+        passcode: &str,
+    ) -> Option<(crate::media::PreparedMedia, Option<String>)> {
+        // 只处理迅雷分享链。
+        if crate::thunder::parse_share_url(share_url).is_none() {
+            return None;
+        }
+        let mut config = self.thunder_config().await;
+        // 提取码不在 URL 里时拼上（pan.play 传来的 password，参数名 pwd）。
+        let url = if !passcode.is_empty() && !share_url.contains("pwd=") {
+            let encoded: String =
+                url::form_urlencoded::byte_serialize(passcode.as_bytes()).collect();
+            let sep = if share_url.contains('?') { '&' } else { '?' };
+            format!("{share_url}{sep}pwd={encoded}")
+        } else {
+            share_url.to_string()
+        };
+        let resolved = self
+            .thunder_client
+            .resolve_share(&url, &mut config)
+            .await
+            .ok()?;
+        // 解析中 token/captcha_token 可能被刷新，写回文件。
+        self.save_thunder_config(&config);
+        let play_url = resolved.play_url.clone();
+        let media = self
+            .prepare_direct(plugin_id, &play_url, resolved.headers)
+            .await
+            .ok()?;
+        Some((media, None))
+    }
+
+    /// 直链直解析（宿主侧，不走猫源）：纯本地规则，无登录、无请求、
+    /// 无转存。URL（转小写后）以 `http://` 或 `https://` 开头且包含
+    /// `.mp4/.mkv/.m3u8/.mov/.ts/.webm` 任一子串即算直链，直接进原生；
+    /// 请求头是空的（无 Referer、无 UA），部分防盗链站会回 403。
+    /// 不是直链时返回 None，调用方回落到猫源 push 站 / 应用内浏览器。
+    /// 直链排在 9 个盘之后、猫源之前（bundle 的 `wDe()` 强制直链排最后）。
+    pub async fn resolve_direct_share(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        share_url: &str,
+    ) -> Option<(crate::media::PreparedMedia, Option<String>)> {
+        let resolved = crate::direct::resolve_share(share_url).ok()??;
+        let play_url = resolved.play_url.clone();
+        let media = self
+            .prepare_direct(plugin_id, &play_url, resolved.headers)
             .await
             .ok()?;
         Some((media, None))

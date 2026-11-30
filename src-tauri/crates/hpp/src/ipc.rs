@@ -85,19 +85,61 @@ pub async fn dispatch(
                 .cat_rename(text(p, "id")?, text(p, "name")?)
                 .await?
         ),
-        // WebHome 网盘（夸克先行）：宿主自己的网盘登录，与猫源配置完全
+        // WebHome 网盘（夸克、UC）：宿主自己的网盘登录，与猫源配置完全
         // 独立，适用全部 WebHome 源。token 值绝不经这些接口返回给前端。
         "webhome.pan.status" => json!(manager.webhome_pan_status().await?),
-        "webhome.pan.login.start" => json!(manager.webhome_pan_login_start().await?),
+        "webhome.pan.login.start" => json!(
+            manager
+                .webhome_pan_login_start(text(p, "provider")?)
+                .await?
+        ),
         "webhome.pan.login.poll" => json!(
             manager
-                .webhome_pan_login_poll(text(p, "taskId")?)
+                .webhome_pan_login_poll(text(p, "provider")?, text(p, "taskId")?)
                 .await?
         ),
         "webhome.pan.login.cancel" => {
-            manager.webhome_pan_login_cancel(text(p, "taskId")?);
+            manager.webhome_pan_login_cancel(text(p, "provider")?, text(p, "taskId")?);
             json!(true)
         },
+        // WebHome 网盘账号密码登录（123、189 这种无扫码或扫码之外另有
+        // 账号登录的盘）：账号密码换 JWT / Cookie。
+        "webhome.pan.account.login" => json!(
+            manager
+                .webhome_pan_account_login(
+                    text(p, "provider")?,
+                    text(p, "account")?,
+                    text(p, "password")?
+                )
+                .await?
+        ),
+        // WebHome 网盘短信二验提交（189 账号密码登录返回 sms:true 后用）。
+        "webhome.pan.sms.submit" => json!(
+            manager
+                .webhome_pan_sms_submit(
+                    text(p, "provider")?,
+                    text(p, "mobile")?,
+                    text(p, "code")?
+                )
+                .await?
+        ),
+        // WebHome 网盘短信验证码发送（139 手机号短信登录）：先走免滑块 AES，
+        // 触发风控改走滑块路；滑块路仍触发时返回 {captcha: true, captchaUrl}。
+        "webhome.pan.sms.send" => json!(
+            manager
+                .webhome_pan_sms_send(text(p, "provider")?, text(p, "phone")?)
+                .await?
+        ),
+        // WebHome 网盘短信验证码登录（139）：6 位码换 session。
+        "webhome.pan.sms.login" => json!(
+            manager
+                .webhome_pan_sms_login(
+                    text(p, "provider")?,
+                    text(p, "phone")?,
+                    text(p, "code")?
+                )
+                .await?
+        ),
         "webhome.pan.credential.set" => json!(
             manager
                 .webhome_pan_credential_set(

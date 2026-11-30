@@ -15,6 +15,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// 单个网盘的登录态（夸克先行；其它盘以后按同一形状扩展）。
+/// `cookie` 存 Cookie 或 JWT token；`account`/`password` 只有 123
+/// 这种账号密码登录的盘用（token 过期时用存的账号密码重登）；
+/// `refresh_cookie` 只有 189 用（扫码轮询时从 set-cookie 存下，
+/// 刷新时用它走登录页重定向链）。
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PanProviderTokens {
@@ -26,6 +30,16 @@ pub struct PanProviderTokens {
     pub checked_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub save_dir_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh_cookie: Option<String>,
+    /// 139 移动云盘的设备指纹 JSON（随机假 Android 机型，一旦生成就不能换，
+    /// 否则 session 作废）。只 139 用。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }
 
 impl PanProviderTokens {
@@ -48,8 +62,128 @@ impl WebhomePanTokens {
             member_type: None,
             checked_at: None,
             save_dir_id: None,
+            account: None,
+            password: None,
+            refresh_cookie: None,
+            device: None,
         };
         self.providers.get("quark").unwrap_or(&EMPTY)
+    }
+
+    pub fn uc(&self) -> &PanProviderTokens {
+        static EMPTY: PanProviderTokens = PanProviderTokens {
+            cookie: None,
+            member_type: None,
+            checked_at: None,
+            save_dir_id: None,
+            account: None,
+            password: None,
+            refresh_cookie: None,
+            device: None,
+        };
+        self.providers.get("uc").unwrap_or(&EMPTY)
+    }
+
+    pub fn baidu(&self) -> &PanProviderTokens {
+        static EMPTY: PanProviderTokens = PanProviderTokens {
+            cookie: None,
+            member_type: None,
+            checked_at: None,
+            save_dir_id: None,
+            account: None,
+            password: None,
+            refresh_cookie: None,
+            device: None,
+        };
+        self.providers.get("baidu").unwrap_or(&EMPTY)
+    }
+
+    pub fn pan115(&self) -> &PanProviderTokens {
+        static EMPTY: PanProviderTokens = PanProviderTokens {
+            cookie: None,
+            member_type: None,
+            checked_at: None,
+            save_dir_id: None,
+            account: None,
+            password: None,
+            refresh_cookie: None,
+            device: None,
+        };
+        self.providers.get("pan115").unwrap_or(&EMPTY)
+    }
+
+    pub fn pan123(&self) -> &PanProviderTokens {
+        static EMPTY: PanProviderTokens = PanProviderTokens {
+            cookie: None,
+            member_type: None,
+            checked_at: None,
+            save_dir_id: None,
+            account: None,
+            password: None,
+            refresh_cookie: None,
+            device: None,
+        };
+        self.providers.get("pan123").unwrap_or(&EMPTY)
+    }
+
+    pub fn pan189(&self) -> &PanProviderTokens {
+        static EMPTY: PanProviderTokens = PanProviderTokens {
+            cookie: None,
+            member_type: None,
+            checked_at: None,
+            save_dir_id: None,
+            account: None,
+            password: None,
+            refresh_cookie: None,
+            device: None,
+        };
+        self.providers.get("pan189").unwrap_or(&EMPTY)
+    }
+
+    /// 139 移动云盘的 session JSON（存在 `cookie` 字段）与设备指纹
+    /// （存在 `device` 字段）。
+    pub fn pan139(&self) -> &PanProviderTokens {
+        static EMPTY: PanProviderTokens = PanProviderTokens {
+            cookie: None,
+            member_type: None,
+            checked_at: None,
+            save_dir_id: None,
+            account: None,
+            password: None,
+            refresh_cookie: None,
+            device: None,
+        };
+        self.providers.get("pan139").unwrap_or(&EMPTY)
+    }
+
+    /// 光雅网盘的 token JSON（存在 `cookie` 字段）。
+    pub fn guangya(&self) -> &PanProviderTokens {
+        static EMPTY: PanProviderTokens = PanProviderTokens {
+            cookie: None,
+            member_type: None,
+            checked_at: None,
+            save_dir_id: None,
+            account: None,
+            password: None,
+            refresh_cookie: None,
+            device: None,
+        };
+        self.providers.get("guangya").unwrap_or(&EMPTY)
+    }
+
+    /// 迅雷网盘的 config JSON（存在 `cookie` 字段）。
+    pub fn thunder(&self) -> &PanProviderTokens {
+        static EMPTY: PanProviderTokens = PanProviderTokens {
+            cookie: None,
+            member_type: None,
+            checked_at: None,
+            save_dir_id: None,
+            account: None,
+            password: None,
+            refresh_cookie: None,
+            device: None,
+        };
+        self.providers.get("thunder").unwrap_or(&EMPTY)
     }
 }
 
@@ -92,6 +226,10 @@ mod tests {
                 member_type: Some("SUPER_VIP".into()),
                 checked_at: Some(1),
                 save_dir_id: None,
+                account: None,
+                password: None,
+                refresh_cookie: None,
+                device: None,
             },
         );
         save(&dir, &tokens).unwrap();

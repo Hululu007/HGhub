@@ -992,6 +992,7 @@ dependencies = [
  "cbc",
  "cookie",
  "core-foundation",
+ "crypto-bigint",
  "ctr",
  "dom_query",
  "encoding_rs",

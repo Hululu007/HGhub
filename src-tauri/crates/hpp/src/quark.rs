@@ -167,7 +167,7 @@ impl QuarkClient {
         );
         let v = self.get_json(&url, None).await?;
         let token = v
-            .pointer("/data/data/members/token")
+            .pointer("/data/members/token")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
@@ -231,7 +231,7 @@ impl QuarkClient {
             return Ok((LoginPoll::Waiting, None));
         }
         let ticket = v
-            .pointer("/data/data/members/service_ticket")
+            .pointer("/data/members/service_ticket")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
         let Some(ticket) = ticket else {
@@ -253,11 +253,11 @@ impl QuarkClient {
         );
         let v = self.get_json(&url, None).await?;
         let pus = v
-            .pointer("/data/data/pus")
+            .pointer("/data/pus")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
         let uid = v
-            .pointer("/data/data/uid")
+            .pointer("/data/uid")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
         let (Some(pus), Some(uid)) = (pus, uid) else {

@@ -33,7 +33,11 @@ cbc = { version = "0.1", features = ["alloc"] }
 ctr = "0.9"
 aes-gcm = "0.10"
 rand = "0.8"
-rsa = { version = "0.10", features = ["pkcs1v15"] }
+rsa = { version = "0.10", features = ["pkcs1v15", "hazmat"] }
+# 115 downurl 的 RSA-1024 加解密：用 rsa 的 hazmat 做裸模幂（不套 padding），
+# 模数/指数/消息用 crypto-bigint 的 BoxedUint。crypto-bigint 已是 rsa 的
+# 传递依赖（锁文件里 0.7.11），这里只是把它提为直接依赖，不引入新 crate。
+crypto-bigint = "0.7"
 # RSA 0.10 uses digest 0.11; keep the existing hash/HMAC adapters on 0.10.
 rsa-sha1 = { package = "sha1", version = "0.11" }
 dom_query = "0.28"

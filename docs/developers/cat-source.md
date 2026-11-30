@@ -849,18 +849,39 @@ v0.0.92 的行为是回退路径，不变。
 4. 确认 token 没有出现在任何日志、报错文案或播放地址里（见 §2.8）。
 5. 确认没有猫源的用户点网盘链时行为不变（应用内浏览器，与 v0.0.92 一致）。
 
-### 8.6 WebHome 自有网盘登录（宿主侧，夸克先行；与 §8 的猫源路径并存）
+### 8.6 WebHome 自有网盘登录（宿主侧，夸克、UC、百度、115、123、189、139、光雅、迅雷已接；与 §8 的猫源路径并存）
 
 > 2026-11-30 用户定：WebHome 自己的网盘配置，单独做一份，猫源的网盘
 > 配置不动；适用于全部 WebHome 源（以后新增的 WebHome 源也共用）。
 > 依据 `docs/developers/webhome-quark-login-research.md`（牛二 bundle
-> 的夸克客户端类 `Hd` / 服务商类 `YH` / 扫码登录任务管理类 `Mte`）。
+> 的夸克客户端类 `Hd` / 服务商类 `YH` / 扫码登录任务管理类 `Mte`）
+> 与 `docs/research/webhome-pan-drives-research.md`（其余各盘的研究，
+> 含 UC、百度、115、123、189、139、光雅、迅雷、直链）。用户 2026-11-30
+> 08:30 定：按牛二优先级顺序一个一个加，全搬。
 
 **路由顺序**（`pan.play`，`webhome.rs` 的 `resolve_pan_play`）：
 
 1. 先走 WebHome 自有夸克 token 直解析（宿主侧，见下）；成功进原生。
-2. 失败（无 token、非夸克链、解析失败）再走 §8 的猫源 push 站。
-3. 都失败回退应用内浏览器（旧行为不变）。
+1b. 再走 WebHome 自有 UC token 直解析（与夸克同构，优先级第 2；UC 分享
+    不支持提取码）；成功进原生。
+1c. 再走 WebHome 自有百度 token 直解析（JSONP 扫码，优先级第 3；提取码
+    只从 URL 的 `?pwd=` 取）；成功进原生。
+1d. 再走 WebHome 自有 115 token 直解析（扫码，优先级第 4；不转存，
+    downurl 经 RSA-1024 加解密取原画直链）；成功进原生。
+1e. 再走 WebHome 自有 123 token 直解析（账号密码换 JWT，优先级第 5；
+    不转存，直链还要 base64 解一次）；成功进原生。
+1f. 再走 WebHome 自有 189 Cookie 直解析（扫码/账号密码/RSA，优先级第 6；
+    分享列表匿名、播放才登录，无转存、无删除）；成功进原生。
+1g. 再走 WebHome 自有 139 session 直解析（手机号短信登录，优先级第 7；
+    列表与极速匿名、原画要登录，无转存）；成功进原生。
+1h. 再走 WebHome 自有光雅 token 直解析（扫码/短信，优先级第 8；
+    必须转存到 Wexfnw，60 秒后删除转存件）；成功进原生。
+1i. 再走 WebHome 自有迅雷 config 直解析（短信，优先级第 9；
+    必须转存到 Wexfnw，取到地址后删除转存件）；成功进原生。
+1j. 再走直链（优先级第 10，排在 9 个盘之后、猫源之前；纯本地规则，
+    无登录、无请求、无转存）；成功进原生。
+2. 失败（无 token、非对应链、解析失败）再走 §8 的猫源 push 站。
+3. 都失败回落到应用内浏览器（旧行为不变）。
 
 **扫码登录**（4 个 GET，`quark.rs`）：取二维码参数
 （`uop.quark.cn/cas/ajax/getTokenForQrcodeLogin`）→ 前端每 1500 ms
@@ -869,6 +890,233 @@ v0.0.92 的行为是回退路径，不变。
 `pus`/`uid` 拼 `__pus=…;__uid=…`）→ `flush` 合并 `set-cookie` 后落盘。
 二维码 5 分钟过期；须用夸克手机 App 扫码。UA 是固定的夸克 PC 客户端
 指纹，全流程照抄。
+
+**UC**（`uc.rs`，与夸克同构，只换域名/client_id/参数）：扫码登录 4 步
+（`api.open.uc.cn/cas/ajax/getTokenForQrcodeLogin`，client_id 529，
+`pr=UCBrowser`；二维码内容 `su.uc.cn/4_fzMj2`；轮询与登录 URL 多
+`ve=1.8.5&ut=<硬编码>`；flush 域名 `pc-api.uc.cn`；须用 UC 浏览器 App
+扫码）。分享解析与夸克逐行对应（`pc-api.uc.cn` 单一域名：
+`shareToken` → `shareDetail` → 建 `Wexfnw` → `save` → `task` 轮询 →
+`play`/`download` → `finally` 删转存件），区别有三：① play/download
+URL 尾部强制拼 `ut=<pcUt>`，pcUt 从 pc-api 响应的第一条 set-cookie
+取 `=` 号后的值缓存，缓存为空时用写死分享 id 调一次 shareToken“钓”
+（照抄 bundle，`ut` 到底是哪个 cookie 的值、写死分享 id 是否长期有效，
+待真机验证）；② play 取 video_list 里第一条有 url 的项，不按清晰度
+排序；③ 分享不支持提取码（passCode 恒为空）。非会员转码播放要另走
+TV Token（OAuth + 签名 + 固定设备指纹），暂未实现。
+
+**百度**（`baidu.rs`，JSONP 三段式扫码，与夸克几乎无可复用）：登录
+（`passport.baidu.com/v2/api/getqrcode` → `channel/unicast` 轮询取
+32 位 hex → `v3/login/main/qrbdusslogin` 换 BDUSS 会话
+→ `v3/login/api/auth/` 补 csrfToken/PANPSC；全程 JSONP + 正则抠字段，
+时间单位微秒/毫秒/秒混用；无刷新接口，Cookie 失效只能重扫；须用百度
+App 扫码）。分享解析（`pan.baidu.com`）：surl（跟 302 取 Location
+的 `?surl=`，否则正则 `/\/s\/1?([A-Za-z0-9_-]+)/`）→ 有提取码时
+`share/verify` 取 randsk（拼 `BDCLND`）→ `share/list` 列目录（递归，
+深度 ≤3）→ `share/transfer` 转存到 `Wexfnw`（先拿 bdstoken、
+再建目录）→ `api/mediainfo` 取 dlink（`type=M3U8_FLV_264_480`，
+devuid 随机 `32位|9位` 大写）→ 跟一次 302 取最终地址；**10 秒后**
+删转存件 + 清回收站（后台任务）。播放头只有播放 UA，无 Cookie。
+无限线（`M3U8_FLV_264_480` + 写死签名盐 + 固定 devuid + 固定
+channel/version）未接，主线即当前实现。
+
+**115**（`pan115.rs` + `pan115_crypto.rs`，扫码，优先级第 4）：登录
+三段式（`qrcodeapi.115.com/api/1.0/alipaymini/1.0/token/` 取
+uid/time/sign/qrcode → `qrcodeapi.115.com/get/status/` 轮询，看
+`data.version` 存在且 `data.msg` 为空 → `passportapi.115.com/app/1.0/
+alipaymini/1.0/login/qrcode/` 表单 `account=<uid>&app=web` 换
+`UID/CID/SEID/KID` 四项 Cookie；无刷新，过期重扫；UA 固定带
+`115Browser/26.0.7.2`）。分享解析**不转存**：`115cdn.com/webapi/share/snap`
+列目录（递归，深度 ≤3，每页 40，最多 50 页）→ 首个视频/音频文件 →
+`proapi.115.com/app/share/downurl`，请求体 `data=NH(JSON)`、回包 `data`
+经 `OH` 解密再取 url（`url` / `url.url` / 任一子对象 `url.url`）。
+`NH`/`OH` 是 RSA-1024 + XOR 流：模数 `Cs0`（1024 bit）、指数 65537、
+`JDt` 块是 PKCS#1 v1.5 式（填充恒为 `0x02`，加密确定性）、`KDt`/`RH`
+用 `Ts0` 字节表（144 字节）——三者已用 Node 跑 bundle 原函数逐项核对，
+`NH` 的 Rust 实现与 bundle 输出逐字节相同（10 个向量单测）；`OH`
+没有真实服务端回包（服务端用私钥签），**全程未验过**，真机测 115
+分享链时若解密失败优先怀疑这一层。换 Cookie 的接口形态按研究文档
+抄录，同样未经实测。
+
+**123**（`pan123.rs`，账号密码，优先级第 5）：无扫码，登录即一次
+账号密码换 JWT（`POST login.123pan.com/api/user/sign_in`，`{passport,
+password, remember: true}`，成功取 `data.token`；失败文案取
+`data.message` / `data.msg`）。**无刷新接口**：过期判断只看 JWT 的
+`exp`（base64url 解第二段读 `exp`，`exp > 当前秒 + 60` 才算有效），
+过期用存的账号密码重登（`ensure_token` 三级逻辑，照 bundle
+`loginToken()`；重登出的新 token 由宿主存回文件）。登录态校验
+`validateToken()` 是个人文件列表只取 `limit=1`，本体 `code===0`
+即有效。分享解析**不转存**：`www.123684.com/b/api/share/get` 列目录
+（webHeader：Chrome UA + Bearer；递归深度 ≤3，每页 100，最多 100 页；
+`code===5103/5104` = 分享链接无效或已过期）→ 首个可播文件 →
+`POST /b/api/share/download/info`（**appHeader**：`123pan/2.5.3`
+Android + 华为机型 + `x-channel: 1007` 等，设备指纹每次新建客户端
+随机生成一套，进程内固定；返回 `data.DownloadURL`，注意大小写全大写
+URL）→ `sPt()`：若含 `filename` 原样返回，否则取第一个 query 参数
+base64 解码才是真直链；播放请求头是 webHeader。提取码：先找 `?pwd=`，
+找不到取第一个 `?` 之后全部内容去非字母数字（bundle 的粗暴 fallback，
+照抄）；无 `?` 但含 `提取码:` 时把 `提取码:` 换成 `?` 再取。**注意：**
+登录失败不改已存状态（一次输错不把能用的 token 顶掉，与牛二“保存先删
+旧 auth”不同）；账号密码存在 `webhome-pan-tokens.json` 的 123 项里，
+与 token 同文件，清除时一并清掉。
+
+**189**（`pan189.rs`，扫码/账号密码/RSA/短信二验，优先级第 6）：三条
+登录路最后都落到同一份 Cookie。扫码：入口 URL 两次 `location` →
+lt/reqId → appConf → getUUID（`uuid` 本身就是二维码内容）→ 轮询
+`qrcodeLoginState.do`（`date` 格式是 `yyyy-MM-ddHH:mm:ss.SSS`，
+日期与时间之间**没有空格**，已按 bundle 的 `CEr` 函数核对）→ 成功时
+先把本次响应 set-cookie 存为 `refreshCookie`，再跟 redirectUrl/toUrl
+收集 Cookie。账号密码：udb 入口页抠 autoLogin → 跟重定向拿临时
+Cookie → appConf 读 lt/returnUrl/paramId → 现取 RSA 公钥
+（`encryptConf.do`，不足 `BEGIN PUBLIC KEY` 时按 64 字符折行补头尾）
+→ 账号密码各包成 `{NRP}\n` + RSA_PKCS1_PADDING hex → loginSubmit；
+成功跟跳转收 Cookie，需要短信二验时先发短信码、等用户输 6 位码走
+`submitForSecondAuth.do`（密码字段是 `epd` 不是 `password`）。**注意：**
+`validateCode` 与 `captchaToken` 在 bundle 里恒为空——服务端一旦要求
+图形验证码，此路无解。Cookie 有效性与刷新 `ensureCookie()`：现
+Cookie 有效直接用 → 否则 `refreshCookie()`（写死 browserId 走登录页
+重定向链，用新 Cookie 里的 JSESSIONID、COOKIE_LOGIN_USER 覆盖旧
+Cookie）→ 再否则用存的账号密码自动重登（需要短信时抛“自动登录需要
+短信验证”，不自动发短信）。播放前置三层链：Cookie → sessionKey
+（`getUserBriefInfo`）→ accessToken（MD5 签名
+`AppKey=600100422&Timestamp=<毫秒>&sessionKey=…`，内存缓存）→
+播放地址（MD5 签名 `AccessToken=…&Timestamp=<毫秒>&dt=1&fileId=…&
+shareId=…`，再跟一次重定向取 location 做最终 URL；播放直连，无代理）。
+分享解析**不转存、无删除**：`getShareInfoByCodeV2`（匿名，只用
+browser-id + Referer；有访问码加 `Cookie: share_<id>=<码>`）→
+`listShareDir` 递归（每页 60，最多 30 页，深度 ≤4）→ 首个可播文件。
+**注意：**分享列表不需要登录也能跑，只有 `loadOriginal` 要 accessToken。
+
+**存储与接口**：token 存 App 数据目录的 `webhome-pan-tokens.json`
+（与 `cat-sources.json` 同一级），每网盘一个对象（夸克/UC/百度/115/123/189/139/光雅/迅雷：`cookie`、
+`member_type`、`checked_at`、`save_dir_id`；123、189 另有 `account`、
+`password`；189 另有 `refresh_cookie`；139 另有 `device`，`cookie` 字段
+存的是 session JSON 不是 Cookie；光雅 `cookie` 字段存的是 token JSON；
+迅雷 `cookie` 字段存的是 config JSON）。IPC 走 `hpp_manage`：
+`webhome.pan.status`（返回 `{ providers: [...] }`，只返回状态，绝不返回
+token 值）、`webhome.pan.login.start` / `poll` / `cancel`（均带
+`provider` 参数）、`webhome.pan.credential.set` / `clear`（手动粘贴/
+清除，带 `provider` + `field`）、`webhome.pan.account.login`（123、
+189 账号密码登录，带 `provider` + `account` + `password`，成功才存；
+189 需要短信二验时返回 `{sms: true, mobile}`）、`webhome.pan.sms.submit`
+（189 短信二验，带 `provider` + `mobile` + `code`）、`webhome.pan.sms.send`
+/ `login`（139、光雅、迅雷手机号短信登录，带 `provider` + `phone` / `code`；
+发码触发滑块时 139 的 `send` 返回 `{captcha: true, captchaUrl}`）。
+设置页“WebHome 网盘”区是原生 UI
+（每盘一张卡片 + 状态徽标 + 保存/清除/扫码登录/注册；未接的盘按牛二
+优先级列出来显示“待接”），不是把猫源的 `/website` 页面搬过来。
+
+**139**（`pan139.rs`，手机号短信登录，优先级第 7）：只有短信一条路，
+无账号密码、无扫码。设备是随机生成的假 Android 机型（40 组表 +
+16 字节随机 deviceId，大写 hex），一旦生成就不能换，否则 session 作废；
+存在 139 项的 `device` 字段里，清除登录时**不**清设备。发码先走免滑块
+（三步 AES-CBC：预验证发码 → 取 puzzle → puzzle 解密后正式发码，
+key 按长度定 128/192/256，随机 16 字节 IV 前置 base64）；触发风控
+（code `200059554` / `captchaType==2` / 文案含滑块）改走滑块路发码
+（明文 JSON，`random` 固定 `pcpuzh`）；滑块路仍触发时返回滑块页 URL
+（`yun.139.com/fe/captcha/`，query `data` 为 base64 编码的 JSON）——
+**滑完收头那一步目前未实现**（要从 WebView 里收滑块页的
+x-DeviceInfo / x-yun-client-info / x-NationCode 三个头回传登录接口），
+滑块路在设备上还走不通。登录按发码时记的模式二选一（30 分钟过期，
+无记录默认免滑块）：免滑块是 AES-128-ECB + 密文末 5 字节前移 + hex；
+滑块路是明文 JSON + 滑块页回传的三个头，响应 AES-128-ECB 解密。
+四把 key 全写死在 bundle（发码、puzzle、登录、滑块解密各一把）。
+session 存 `{account, phone, userDomainId, token, headers:{Authorization
+（`Basic base64("mobile:<手机号>:<token>")`）, "x-yun-uni"}, loginData,
+savedAt}`；过期判断多路拼凑（expiresAt / tokenExpireTime / token 竖线
+第 4 段 / JWT exp），算不出默认未过期，提前 5 分钟刷新
+（`POST /user/auth/refreshToken`）。分享解析：列表与极速匿名可跑
+（`getOutLinkInfoV6`，pCaID 从 `"root"` 开始，深度 ≤4，每目录最多
+50 页，每页 200 条；极速四档 `presentUURL > presentHURL > presentURL >
+presentLURL`，列表没拿到时再调 `getContentInfoFromOutLink`）；原画要
+登录（`dlFromOutLinkV3`，读 `data.redrUrl`——注意字段名是 redrUrl 不是
+redirectUrl），无转存。原画地址在 bundle 里是经自建代理返回的
+（`proxy:true`）；宿主侧没有那个代理，这里直接把 `redrUrl` 交给播放器
+（带极速同款播放头），设备上若播不动再处理。`ydyp_` 加密形分享链的
+`J2e()` 解码被混淆、静态抠不出算法——这类链接目前不解析，回落猫源
+push / 浏览器。
+
+**光雅**（`guangya.rs`，扫码 + 短信两条路，优先级第 8）：扫码是
+OAuth2 device_code（最标准，只有 2 个接口：`POST /v1/auth/device/code`
+取 `verification_uri_complete` + `device_code`，`POST /v1/auth/token`
+轮询取 access_token；二维码是把 `verification_uri_complete` 画成
+SVG，`client_id` 为 `aMe-8VSlkrbQXpUR`）；短信是 4 步（captcha 初始化
+→ 发码 → 校验 → 登录，手机号写成 `"+86 <手机号>"`，`x-device-id` 是
+随机 UUID、`x-device-sign` 是 `"wdi10." + deviceId + 32 个 "x"`；
+中间态只存在进程内，10 分钟 TTL，重启就丢——须在同一次会话内完成
+发码与输码）。token 是一段 JSON
+（`access_token` / `token_type` / `refresh_token` / `sub` / `phone` /
+`kaiser_folder`），存 guangya 项的 `cookie` 字段；过期判定按 JWT 解
+第二段取 `exp`，过期当且仅当 `exp <= 现在（秒）+ 300`，非 JWT / 无
+`exp` 视为未过期；无 `refresh_token` 时不发请求、直接返回旧 token。
+分享解析**必须转存**（与夸克同构）：`POST get_share_access_token`
+（匿名；提取码参数名叫 `code`（4 个字符）不是 `pwd`）→ 列表
+（匿名，深度 ≤3，每目录 ≤20 页，每页 50 条；文件夹当且仅当
+`resType == 2`，文件当且仅当 `fileType == 2 || 3` 或文件名是视频后缀；
+文件名黑名单 `b7()` 的规则未展开，这里不做过滤）→ `POST restore_share`
+转存到 Wexfnw（`POST get_task_status` 等任务，最多 10 次 × 500ms，
+`status == 2` 为完成）→ 找转存后的文件（先精确匹配文件名，再子串
+匹配，再取第一项）→ 原画 `POST get_res_download_url` 取 `signedURL`，
+极速 `POST file/get_file_detail` 取 `videoResource[]` 按 FDt/ws0 选
+最优 gcid（分辨率数字/4K/1080/720、码率、大小打分，取最高分）再
+`POST file/get_vod_download_url`；播放地址优先极速，没有再用原画，
+播放头只有 UA + authorization，无 referer；转存件 60 秒后删除
+（`POST file/delete_file` + `POST file/clear_recycle_bin`，空 body、
+`Content-Type: text/plain`，后台任务，失败忽略）。Wexfnw 目录的
+fileId 回填进 token 的 `kaiser_folder` 字段并存回文件。
+
+**迅雷**（`thunder.rs`，短信唯一入口，优先级第 9）：登录只有短信
+一条路（sequenceNo `1000003` 发码 / `1000004` 登录，再换一次
+`access_token`；无扫码、无密码）。config 存的是“设备三元组 + token”
+（JSON 串，存 thunder 项的 `cookie` 字段），不是账号密码：`deviceId`
+= 32 位小写 hex（UUID 去横线拼接/截断），`peerId` 同法另行生成，
+`deviceSign = "div101." + deviceId +
+MD5hex(SHA1hex(deviceId + packageName + appId + deviceSignAppKey))`；
+`authVersion/authPackage/authClientId` 必须与 `Qt` 常量
+（`downloadprovider-25.0.6.30` / `com.xunlei.downloadprovider` /
+`Xp6vsxz_7IYVw2BB`）逐字相等，否则视为未配置——bundle 升级改常量
+就作废旧 config。发码与登录的 body 是 `loginBase(sequenceNo)`
+（`protocolVersion 301`、`appid 40`、`clientVersion 25.0.6.30`、
+`sdkVersion 513006` 等）；发码成功把 `creditkey/token/deviceid`
+三个中间值存进 config 文件，登录时再读出来；登录成功读
+`sessionID（或 session_id）` 换 `access_token`，`expireTime =
+Date.now() + Number(expires_in || 7200)*1000`。token 刷新提前 5 分钟
+（`expireTime - 300*1000 > 现在` 时不发请求）。几乎每个业务请求
+都要先换一个 `captcha_token`：`POST /v1/shield/captcha/init`，
+`captcha_sign` = 种子串
+（`clientId + clientVersion + packageName + deviceId + timestamp`）
++ 10 个算法串逐个 MD5，前加 `"1."`（10 个算法串从 bundle 的
+`Qt.captchaAlgorithms` 原样抄录）；无则返回空串且不抛错，调用方
+继续用空 token 请求。分享解析**必须转存 + 播后删除**：列表匿名
+（`GET /drive/v1/share`，`share_status != "OK"` 时抛
+`share_status_text`；`pass_code_token` 必填，缺失报“分享解析失败：
+没有返回 pass_code_token”；翻页最多 200 页；文件夹
+`kind == "drive#folder"` 或无 `mime_type` 且有 id，递归深度 ≤4，
+每次先换新的匿名 captchaToken）→ 找/建 Wexfnw（`GET /drive/v1/files`
+找，`POST /drive/v1/files` 建；注意找目录的 captchaToken action
+是小写 `"get:/drive/v1/files"`）→ 转存
+（`POST /drive/v1/share/restore`，`restore_status != "RESTORE_COMPLETE"`
+时抛错；转存后文件 id 多路径取，取不到轮询目录反查 15 次 × 300ms）
+→ 等就绪（15 次 × 300ms 列保存目录）→ `GET /drive/v1/files/<id>?space&usage=PLAY`
+取 `web_content_link`，否则 `links["application/octet-stream"].url`；
+播放头只有 `AndroidDownloadManager` UA。每次播放都重新转存；
+成功地址缓存 10 分钟（键 `shareId#shareFileId`），失败 15 秒内
+直接拒绝重试（“上次转存失败，稍后再试”）。
+
+**直链**（`direct.rs`，优先级第 10，排在 9 个盘之后、猫源之前）：
+无登录、无接口、无转存、无删除、无过期；“URL 里含视频后缀就直接播”。
+识别是**子串包含**不是后缀匹配（query 里的 `.mp4` 也算），不区分
+大小写：URL（转小写后）以 `http://` 或 `https://` 开头，**且**包含
+`.mp4`、`.mkv`、`.m3u8`、`.mov`、`.ts`、`.webm` 任一子串即算直链。
+`.avi`、`.flv`、`.rmvb`、`.iso`、`.mpg`、`.mpeg` 不算直链，即使它们
+在各盘的视频白名单里。`.m3u8` 也算直链（当作单个文件，不做分片解析）。
+文件名是去掉 `?` 及之后的部分、取最后一个 `/` 之后的子串；格式是
+小写 URL 含 `.iso` → `"video/x-iso"`，否则按
+`[.mp4,.mkv,.m3u8,.mov,.ts,.webm]` 顺序取第一个命中的、去掉点，
+都没有 → `""`。请求头是空的（`headers:{}`，无 Referer、无 UA），
+部分防盗链站会回 403——bundle 就这么原样返回空头。子串匹配会误判
+（`https://example.com/video.mp4?token=abc` 算直链；反过来 URL 里
+没后缀的真直链，如 `https://example.com/download?id=123`，不算直链）。
 
 **分享链解析**（`quark.rs` 的 `resolve_share`，整体超时 35 秒）：
 `shareToken`（POST，无 cookie）→ `shareDetail`（GET，无 cookie，
@@ -903,6 +1151,11 @@ v0.0.92 的行为是回退路径，不变。
    或应用内浏览器（无猫源时）。
 4. 确认 token 没有出现在任何日志、报错文案或播放地址里（见 §2.8）。
 5. 确认转存件在播放后被删掉（夸克盘里 `Wexfnw` 目录为空）。
+6. UC 同上再走一遍：扫码登录（UC 浏览器 App 扫码）→ 点一条 UC 分享链
+   （活链，`drive.uc.cn/s/<id>`），确认走了 WebHome UC 直解析、进了原生
+   播放器（日志里有 `[crumb] pan 解析成功 … 方式=webhome-uc`）；重点看
+   `ut` 取法是否生效（play/download 有没有拿到地址）与非会员是否需要
+   TV Token（暂未实现，非会员转码会失败）。
 
 ## 9. 拿到真机后的验证步骤（猫源基础支持）
 

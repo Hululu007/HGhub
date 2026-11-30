@@ -345,7 +345,7 @@ async fn resolve_pan_play(
         .and_then(|u| u.host_str().map(|h| h.to_string()))
         .unwrap_or_else(|| "?".to_string());
     // 1）先走 WebHome 自己的夸克 token 直解析（宿主侧，不走猫源）。
-    //    无 token、非夸克链或解析失败时返回 None，继续走猫源 push 站。
+    //    无 token、非夸克链或解析失败时返回 None，继续走下一路。
     if let Some(media) = manager
         .resolve_quark_share(
             plugin_id,
@@ -357,6 +357,133 @@ async fn resolve_pan_play(
         .await
     {
         manager.crumb(&format!("[crumb] pan 解析成功 host={host} 方式=webhome-quark"));
+        return Some(media);
+    }
+    // 1b）再走 WebHome 自己的 UC token 直解析（与夸克同构，优先级第 2；
+    //     UC 分享不支持提取码）。无 token、非 UC 链或解析失败时返回 None。
+    if let Some(media) = manager.resolve_uc_share(plugin_id, &share_url).await {
+        manager.crumb(&format!("[crumb] pan 解析成功 host={host} 方式=webhome-uc"));
+        return Some(media);
+    }
+    // 1c）再走 WebHome 自己的百度 token 直解析（JSONP 扫码，优先级第 3；
+    //     提取码只从 URL 的 `?pwd=` 取）。无 token、非百度链或解析失败时
+    //     返回 None，继续走下一路。
+    if let Some(media) = manager
+        .resolve_baidu_share(
+            plugin_id,
+            &share_url,
+            p.get("password")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        )
+        .await
+    {
+        manager.crumb(&format!("[crumb] pan 解析成功 host={host} 方式=webhome-baidu"));
+        return Some(media);
+    }
+    // 1d）再走 WebHome 自己的 115 token 直解析（扫码，优先级第 4；不转存，
+    //     downurl 经 RSA-1024 加解密取原画直链）。无 token、非 115 链或
+    //     解析失败时返回 None，继续走下一路。
+    if let Some(media) = manager
+        .resolve_pan115_share(
+            plugin_id,
+            &share_url,
+            p.get("password")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        )
+        .await
+    {
+        manager.crumb(&format!("[crumb] pan 解析成功 host={host} 方式=webhome-pan115"));
+        return Some(media);
+    }
+    // 1e）再走 WebHome 自己的 123 token 直解析（账号密码换 JWT，优先级第 5；
+    //     不转存，直链还要 base64 解一次）。无 token、非 123 链或解析失败时
+    //     返回 None，继续走下一路。
+    if let Some(media) = manager
+        .resolve_pan123_share(
+            plugin_id,
+            &share_url,
+            p.get("password")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        )
+        .await
+    {
+        manager.crumb(&format!("[crumb] pan 解析成功 host={host} 方式=webhome-pan123"));
+        return Some(media);
+    }
+    // 1f）再走 WebHome 自己的 189 Cookie 直解析（扫码/账号密码/RSA，
+    //     优先级第 6；分享列表匿名、播放才登录，无转存、无删除）。
+    //     无 Cookie、非 189 链或解析失败时返回 None，继续走下一路。
+    if let Some(media) = manager
+        .resolve_pan189_share(
+            plugin_id,
+            &share_url,
+            p.get("password")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        )
+        .await
+    {
+        manager.crumb(&format!("[crumb] pan 解析成功 host={host} 方式=webhome-pan189"));
+        return Some(media);
+    }
+    // 1g）再走 WebHome 自己的 139 session 直解析（手机号短信登录，
+    //     优先级第 7；列表与极速匿名、原画要登录，无转存）。
+    //     非 139 链、解析失败或 ydyp_ 加密形链时返回 None，继续走下一路。
+    if let Some(media) = manager
+        .resolve_pan139_share(
+            plugin_id,
+            &share_url,
+            p.get("password")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        )
+        .await
+    {
+        manager.crumb(&format!("[crumb] pan 解析成功 host={host} 方式=webhome-pan139"));
+        return Some(media);
+    }
+    // 1h）再走 WebHome 自己的光雅 token 直解析（扫码/短信，优先级第 8；
+    //     必须转存到 Wexfnw，60 秒后删除转存件）。
+    //     无 token、非光雅链或解析失败时返回 None，继续走下一路。
+    if let Some(media) = manager
+        .resolve_guangya_share(
+            plugin_id,
+            &share_url,
+            p.get("password")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        )
+        .await
+    {
+        manager.crumb(&format!("[crumb] pan 解析成功 host={host} 方式=webhome-guangya"));
+        return Some(media);
+    }
+    // 1i）再走 WebHome 自己的迅雷 config 直解析（短信，优先级第 9；
+    //     必须转存到 Wexfnw，取到地址后删除转存件）。
+    //     无 config、非迅雷链或解析失败时返回 None，继续走下一路。
+    if let Some(media) = manager
+        .resolve_thunder_share(
+            plugin_id,
+            &share_url,
+            p.get("password")
+                .and_then(Value::as_str)
+                .unwrap_or(""),
+        )
+        .await
+    {
+        manager.crumb(&format!("[crumb] pan 解析成功 host={host} 方式=webhome-thunder"));
+        return Some(media);
+    }
+    // 1j）再走直链（优先级第 10，排在 9 个盘之后、猫源之前；纯本地规则，
+    //     无登录、无请求、无转存）。不是直链时返回 None，继续走下一路。
+    if let Some(media) = manager
+        .resolve_direct_share(plugin_id, &share_url)
+        .await
+    {
+        manager.crumb(&format!("[crumb] pan 解析成功 host={host} 方式=webhome-direct"));
         return Some(media);
     }
     // 2）猫源 push 站解析。
