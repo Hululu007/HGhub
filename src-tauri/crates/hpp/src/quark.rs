@@ -57,6 +57,19 @@ fn detail_list_error(v: &Value) -> PluginError {
     ))
 }
 
+/// 分享详情请求地址：pwd_id 与 stoken 必须 percent-encode 再拼进
+/// 查询串。stoken 是服务端回的任意串，含 `+`、`&`、`=` 这类字符时原样
+/// 拼接会把查询串打断，服务端报 400 非法 token（追恶 2026-11-30
+/// 实测：status=400 message=Bad Parameter: [非法token]）。
+fn share_detail_url(share_id: &str, stoken: &str, pdir_fid: &str, page: u32) -> String {
+    let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    format!(
+        "https://drive.quark.cn/1/clouddrive/share/sharepage/detail?{PR}&pwd_id={}&stoken={}&pdir_fid={pdir_fid}&force=0&_page={page}&_size=100&_fetch_banner=1&_fetch_share=1&_fetch_total=1&_sort=file_type:asc,file_name:asc",
+        enc(share_id),
+        enc(stoken),
+    )
+}
+
 /// 扫码登录任务（内存里，`taskId` → 任务）。
 #[derive(Clone)]
 struct LoginTask {
@@ -99,6 +112,8 @@ pub struct ResolvedPlay {
     pub download_url: Option<String>,
     /// 随播放地址带的请求头（UA + Cookie + Referer）。
     pub headers: Value,
+    /// 解析到的文件名（诊断用：黑屏/加载失败时看是哪个文件）。
+    pub file_name: String,
 }
 
 pub struct QuarkClient {
@@ -396,7 +411,7 @@ impl QuarkClient {
                 .await?;
             let save_fid = self.poll_save_task(&task_id, &cookie).await?;
             // 取地址；无论成功失败都要删转存件。
-            let result = self.play_links(&save_fid, &cookie).await;
+            let result = self.play_links(&save_fid, &cookie, &file.file_name).await;
             let _ = self.delete_file(&save_fid, &cookie).await;
             result
         };
@@ -456,9 +471,7 @@ impl QuarkClient {
                 continue;
             }
             for page in 1..=20 {
-                let url = format!(
-                    "https://drive.quark.cn/1/clouddrive/share/sharepage/detail?{PR}&pwd_id={share_id}&stoken={stoken}&pdir_fid={pdir_fid}&force=0&_page={page}&_size=100&_fetch_banner=1&_fetch_share=1&_fetch_total=1&_sort=file_type:asc,file_name:asc"
-                );
+                let url = share_detail_url(share_id, stoken, &pdir_fid, page);
                 let v = self.get_json(&url, None).await?;
                 let list = v
                     .pointer("/data/list")
@@ -481,6 +494,11 @@ impl QuarkClient {
                                     .to_string(),
                                 share_fid_token: item
                                     .get("share_fid_token")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string(),
+                                file_name: item
+                                    .get("file_name")
                                     .and_then(Value::as_str)
                                     .unwrap_or("")
                                     .to_string(),
@@ -594,7 +612,7 @@ impl QuarkClient {
     }
 
     /// 取转码地址与下载地址（并行意图；先调转码、再调下载，任一有值即返回）。
-    async fn play_links(&self, fid: &str, cookie: &str) -> Result<ResolvedPlay> {
+    async fn play_links(&self, fid: &str, cookie: &str, file_name: &str) -> Result<ResolvedPlay> {
         let headers = json!({
             "User-Agent": QUARK_UA,
             "Cookie": cookie,
@@ -608,6 +626,7 @@ impl QuarkClient {
                     play_url,
                     download_url,
                     headers,
+                    file_name: file_name.to_string(),
                 });
             }
             tokio::time::sleep(Duration::from_millis(600)).await;
@@ -684,6 +703,7 @@ impl QuarkClient {
 struct ShareFile {
     fid: String,
     share_fid_token: String,
+    file_name: String,
 }
 
 /// 可播判定：视频/音频分类，或 octet-stream，或常见视频/音频扩展名。
@@ -807,6 +827,21 @@ mod tests {
             e.to_string(),
             "INVALID_ARGUMENT: 夸克分享详情解析失败（服务端 status=- message=-）"
         );
+    }
+
+    #[test]
+    fn share_detail_url_encodes_stoken() {
+        // 回归：v0.0.167 追恶实测详情接口报 400 非法 token。stoken 是
+        // 服务端回的任意串，原样拼进查询串时 `+`、`&`、`=` 会把查询串
+        // 打断；必须 percent-encode。普通字母数字 stoken 不变。
+        let url = share_detail_url("93i0969e4b3", "ab+c&d=e%f g", "0", 1);
+        assert_eq!(
+            url,
+            "https://drive.quark.cn/1/clouddrive/share/sharepage/detail?pr=ucpro&fr=pc&pwd_id=93i0969e4b3&stoken=ab%2Bc%26d%3De%25f+g&pdir_fid=0&force=0&_page=1&_size=100&_fetch_banner=1&_fetch_share=1&_fetch_total=1&_sort=file_type:asc,file_name:asc"
+        );
+        let plain = share_detail_url("abc123", "tok_en-123", "0", 2);
+        assert!(plain.contains("pwd_id=abc123&stoken=tok_en-123"));
+        assert!(plain.contains("_page=2"));
     }
 
     #[test]

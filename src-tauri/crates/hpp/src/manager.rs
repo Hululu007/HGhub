@@ -2177,13 +2177,20 @@ impl PluginManager {
             }
         };
         // 原画优先用下载地址（原文件），没有再用转码地址。
-        let url = match resolved.download_url.clone().or(resolved.play_url.clone()) {
-            Some(u) => u,
-            None => {
+        let (url, kind) = match (resolved.download_url.clone(), resolved.play_url.clone()) {
+            (Some(u), _) => (u, "原画"),
+            (None, Some(u)) => (u, "转码"),
+            (None, None) => {
                 self.crumb("[crumb] pan 夸克无播放地址");
                 return None;
             }
         };
+        // 诊断：黑屏/加载失败要看解析到的是哪个文件、用的是哪种地址。
+        // 文件名只取前 100 字，不记分享链与播放地址。
+        let name: String = resolved.file_name.chars().take(100).collect();
+        self.crumb(&format!(
+            "[crumb] pan 夸克取到地址 文件={name} 地址={kind}"
+        ));
         // 转存后新发现的临时目录 id 记下来，下次不用再找。
         let _ = save_dir_id;
         let media = match self.prepare_direct(plugin_id, &url, resolved.headers).await {
