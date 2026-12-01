@@ -63,11 +63,17 @@ async fn fixture() -> (String, Arc<Fixture>, tokio::task::JoinHandle<()>) {
 
 fn network(dir: &std::path::Path) -> Arc<Network> {
     let meta = Meta::parse(json!({"id":"fixture.scheduling","name":"Scheduling","protocol":1,"version":"1.0.0","allowInsecureHttp":true})).unwrap();
-    Arc::new(Network::new(meta, dir.into(), Some(false), Default::default(), Arc::new(crate::node::UnavailableNode)).unwrap())
+    let network = Arc::new(Network::new(meta, dir.into(), Some(false), Default::default(), Arc::new(crate::node::UnavailableNode)).unwrap());
+    // 本地 fixture 必须直连：环境代理的 no_proxy 未必覆盖 127.0.0.2，
+    // 否则“另一个 host”的请求会被代理带走，永远到不了 fixture。
+    network.set_proxy_decision(crate::proxy::Mode::Off, None);
+    network
 }
 
 async fn until(test: impl Fn() -> bool) {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    // 等待上限要给得宽裕：250 个测试并行跑、负载高时调度跟不上，
+    // 3 秒内未必能把请求派发完，错报成 fixture 未就绪。
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !test() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

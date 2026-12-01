@@ -307,9 +307,11 @@ mod tests {
     #[tokio::test]
     async fn connect_failure_maps_to_internal() {
         // 127.0.0.1:1 永远连不上：报 INTERNAL "猫源边车连接失败"。
+        // 超时要给得宽裕：负载高时调度跟不上，2 秒超时会抢在连接被拒
+        // 之前先到，错报成 TIMEOUT。
         let client = CatClient::new("http://127.0.0.1:1".to_string()).unwrap();
         let err = client
-            .load("k1", "/plugins/k1/plugin.js", None, Duration::from_secs(2))
+            .load("k1", "/plugins/k1/plugin.js", None, Duration::from_secs(30))
             .await
             .unwrap_err();
         assert_eq!(err.code, "INTERNAL");

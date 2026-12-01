@@ -750,9 +750,15 @@ impl Network {
     // Revalidate periodically; never reuse a pool across proxy/security changes.
     async fn client(&self, target: &Url, cancel: &CancellationToken) -> Result<wreq::Client> {
         let strict = self.strict();
+        // 代理决议走 proxy_decision：生产上等于全局快照；测试里可用
+        // set_proxy_decision 注入（比如本地 fixture 直连）。直接用
+        // 全局快照的话，注入的决议永远到不了这里。
+        let (mode, proxy_url) = self.proxy_decision();
         let key = format!(
-            "{}:{}:{}",
+            "{}:{}:{}:{}:{}",
             crate::proxy::generation(),
+            mode.as_str(),
+            proxy_url.as_deref().unwrap_or(""),
             strict,
             target.origin().ascii_serialization()
         );
@@ -788,7 +794,11 @@ impl Network {
             //（reqwest 只要 Into<String>）；addrs 之后不再用，直接移交，
             // host_str 借来的 &str 则 to_owned 成 String 再进 Cow::Owned。
             .resolve_to_addrs(target.host_str().unwrap().to_owned(), addrs);
-        let client = crate::proxy::configure(builder, &crate::proxy::snapshot())
+        let config = crate::proxy::Config {
+            mode,
+            url: proxy_url.unwrap_or_default(),
+        };
+        let client = crate::proxy::configure(builder, &config)
             .map_err(|e| PluginError::new("NETWORK", e))?
             .build()
             .map_err(|_| PluginError::new("NETWORK", "无法创建 HTTP 客户端"))?;

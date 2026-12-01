@@ -136,7 +136,20 @@ async fn persistent_runtime_fault_requires_explicit_retry() {
             "TIMEOUT"
         );
     }
-    assert_eq!(m.list().await[0].status, "failed");
+    // fault 由工作线程在发完 TIMEOUT 回复后才设置：轮询等它落定，
+    // 不能立刻断言（负载高时读到的还是 ready）。
+    let status = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let status = m.list().await[0].status.clone();
+            if status == "failed" {
+                return status;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("plugin did not reach failed status");
+    assert_eq!(status, "failed");
     assert!(m
         .call(
             "fixture.source",
