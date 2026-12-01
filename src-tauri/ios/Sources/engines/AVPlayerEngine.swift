@@ -51,6 +51,13 @@ final class AVPlayerEngine: NSObject, NativePlayerEngine {
   /// 1 白，-1 = 还没取到），0.5 秒进度回调里在主线程更新，随 state 一起出。
   private var snapshotBrightnessValue: Double = -1
 
+  /// 诊断（v0.0.173）：key window（present() 里 OrientationPlugin 的
+  /// connectedScenes 路子，不用已废弃的 UIApplication.shared.keyWindow）。
+  private var keyWindow: UIWindow? {
+    UIApplication.shared.connectedScenes
+      .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
+  }
+
   /// 诊断（v0.0.172）：把容器视图画成一张小图，算平均亮度。视图会画但
   /// 没显示 → 亮度 > 0；视图本身画黑 → ~0。位图格式自己定（RGBA8），
   /// 不依赖渲染器的像素格式；主线程调（进度回调在主队列）。
@@ -144,7 +151,10 @@ final class AVPlayerEngine: NSObject, NativePlayerEngine {
       containerAlpha: controller.map { Double($0.view.alpha) } ?? 1,
       containerBounds: controller.map { "\(Int($0.view.bounds.width))x\(Int($0.view.bounds.height))" } ?? "",
       windowBounds: controller?.view.window.map { "\(Int($0.bounds.width))x\(Int($0.bounds.height))" } ?? "none",
-      snapshotBrightness: snapshotBrightnessValue)
+      snapshotBrightness: snapshotBrightnessValue,
+      // 诊断（v0.0.173）：容器所在窗口是不是 key window、有没有被藏。
+      windowIsKey: controller.map { $0.view.window != nil && $0.view.window == keyWindow } ?? false,
+      windowHidden: controller?.view.window?.isHidden ?? false)
   }
 
   func open(

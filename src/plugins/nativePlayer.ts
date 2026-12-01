@@ -73,6 +73,10 @@ export interface NativePlayerState {
   containerBounds: string;
   windowBounds: string;
   snapshotBrightness: number;
+  /** 窗口诊断（v0.0.173 起）：容器所在窗口是不是 key window、有没有被藏；mpv 与 AVPlayer 都填，其它引擎为默认。presentWindowDiag 是 present 那一刻插件记的窗口状态（只在 open 回包里有）。 */
+  windowIsKey: boolean;
+  windowHidden: boolean;
+  presentWindowDiag: string;
 }
 
 export interface NativePlayerTimeEvent {

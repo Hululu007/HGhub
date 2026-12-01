@@ -391,6 +391,23 @@ completion 里发，AVPlayer 的 `.closed` 只从 Done 的 viewDidDisappear
   present 报错后面的 `[keyWin=…]` 看窗口问题：`keyWin=0` 就是没有
   key window，`rootIsKey=0` 就是根视图不在 key window 里。
 
+  诊断（v0.0.173 起，只加日志）：172 真机（2026-12-01 test172b）
+  钉死黑屏是“present 成功、画面已渲染进层级，但容器没显示到屏幕上”
+  （snap 0.000→0.236，控制层只贡献约 0.005），故障在窗口/合成路径。
+  `NativePlayerState` 增加 `windowIsKey`（容器所在窗口是不是 key
+  window）、`windowHidden`（容器所在窗口有没有被藏）、
+  `presentWindowDiag`（present 那一刻插件记的窗口状态，只在 open
+  回包里有，轮询的 state 里是空串）；Rust 侧同名 camelCase 字段透传
+  （`native_player.rs`，`#[serde(default)]`）。前端每秒那行行尾追加
+  `winKey=… winHidden=…`；`opened` 行后面附
+  `[presented=… dismissing=… presenting=… rootWin=… keyWin=… wins=…
+  rootIsKey=… chain=…]`（present 那一刻记的，成功打开也写，不再只在
+  present 被丢掉时才出）。读法：`winHidden=true` → 容器在被藏的窗口
+  里（头号嫌疑：WebHome 窗口在播放后隐藏，播放器可能 present 在了它
+  上面）；`winKey=false` 且 `winHidden=false` → 窗口可见但不是 key
+  window（有别的窗口在上面）；`winKey=true` 且 `winHidden=false`
+  还黑 → 窗口没问题，故障在合成层更深处。
+
 - **AetherEngine 已接线（未真机验证）**：
   `engines/AetherPlayerEngine.swift`，SPM 上游 6.89.1（FFmpeg n8.1.3）。
   `load(url:startPosition:options:)` + `AetherPlayerView` + `bind(view:)`；

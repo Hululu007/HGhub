@@ -541,7 +541,7 @@ export default function Feed({media, position, active=true, preparing=false, err
       // 诊断（v0.0.172）：轮询也覆盖 AVPlayer（黑屏是两个内核共用的容器
       // 呈现问题，不是 mpv 的 GL 问题）；行尾追加容器可见性——隐藏/透明/
       // 容器尺寸/窗口尺寸/快照亮度，分“容器没显示”还是“视图本身画黑”。
-      void invoke("debug_log", { msg: `[${s.engine ?? "native"}] [diag] state pos=${s.position.toFixed(2)} dur=${s.duration.toFixed(2)} playing=${s.playing} idle=${s.mpvIdleActive} vo=${s.mpvVoConfigured} cachePaused=${s.mpvPausedForCache} w=${s.videoWidth} h=${s.videoHeight} drained=${s.mpvEventsDrained} count=${s.mpvLogCount} frames=${s.mpvFramesPresented} noFrame=${s.mpvRenderNoFrame} notReady=${s.mpvRenderNotReady} render=${s.mpvLastRender} onScreen=${s.mpvOnScreen} hidden=${s.containerHidden} alpha=${s.containerAlpha.toFixed(2)} cbounds=${s.containerBounds} wbounds=${s.windowBounds} snap=${s.snapshotBrightness.toFixed(3)}` }).catch(() => {});
+      void invoke("debug_log", { msg: `[${s.engine ?? "native"}] [diag] state pos=${s.position.toFixed(2)} dur=${s.duration.toFixed(2)} playing=${s.playing} idle=${s.mpvIdleActive} vo=${s.mpvVoConfigured} cachePaused=${s.mpvPausedForCache} w=${s.videoWidth} h=${s.videoHeight} drained=${s.mpvEventsDrained} count=${s.mpvLogCount} frames=${s.mpvFramesPresented} noFrame=${s.mpvRenderNoFrame} notReady=${s.mpvRenderNotReady} render=${s.mpvLastRender} onScreen=${s.mpvOnScreen} hidden=${s.containerHidden} alpha=${s.containerAlpha.toFixed(2)} cbounds=${s.containerBounds} wbounds=${s.windowBounds} snap=${s.snapshotBrightness.toFixed(3)} winKey=${s.windowIsKey} winHidden=${s.windowHidden}` }).catch(() => {});
       if (mpvLogSeenRef.current > 0 && s.mpvLogCount === 0) { finishMpvDiag(); return; }
       flushMpvDiag(s);
     }).catch((e) => {
@@ -609,13 +609,14 @@ export default function Feed({media, position, active=true, preparing=false, err
     let lastError = "";
     for (const engine of chain) {
       try {
-        await openNativePlayer({ engine, url: media.url, sessionId: media.sessionId, position: startPosition ?? time, rate, volume, muted, title, hardwareAcceleration: mpvHardwareAcceleration, pictureMode, playbackEngine: engineOverride ?? playbackEngine, panels: Object.keys(panels) });
+        const st = await openNativePlayer({ engine, url: media.url, sessionId: media.sessionId, position: startPosition ?? time, rate, volume, muted, title, hardwareAcceleration: mpvHardwareAcceleration, pictureMode, playbackEngine: engineOverride ?? playbackEngine, panels: Object.keys(panels) });
         videoRef.current?.pause();
         // 原生打开了：本集内嵌不再是回落候选，盖子重新盖上（停载 + 遮黑）。
         setNativeFailedKey("");
         // 诊断（v0.0.138）：写清到底哪个引擎打开了，免得轮询没输出时分不清
         // 是 mpv 没打开（回落到别的引擎）还是 mpv 打开了但诊断没出来。
-        void invoke("debug_log", { msg: `[diag] native player opened, engine=${engine}` }).catch(() => {});
+        // 诊断（v0.0.173）：open 回包里带 present 那一刻的窗口状态，一起写出来。
+        void invoke("debug_log", { msg: `[diag] native player opened, engine=${engine}${st.presentWindowDiag ? ` [${st.presentWindowDiag}]` : ""}` }).catch(() => {});
         // 诊断轮询（v0.0.172 起也覆盖 AVPlayer）：黑屏是两个内核共用的
         // 容器呈现问题，AVPlayer 的每秒可见性也要进日志。
         if (engine === "mpv" || engine === "avplayer") startMpvDiagPoll();

@@ -98,6 +98,15 @@ pub struct NativePlayerState {
     pub window_bounds: String,
     #[serde(default)]
     pub snapshot_brightness: f64,
+    /// 窗口诊断（v0.0.173 起）：容器所在窗口是不是 key window、有没有被藏；
+    /// mpv 与 AVPlayer 都填，其它引擎为默认。present_window_diag 是 present
+    /// 那一刻插件记的窗口状态（只在 open 回包里有）。
+    #[serde(default)]
+    pub window_is_key: bool,
+    #[serde(default)]
+    pub window_hidden: bool,
+    #[serde(default)]
+    pub present_window_diag: String,
 }
 
 /// 向 Swift 插件注册 "native-player"。setup 闭包与 native_player.rs 在同一

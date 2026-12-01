@@ -113,6 +113,13 @@ struct NativePlayerState: Encodable {
   var containerBounds: String = ""
   var windowBounds: String = ""
   var snapshotBrightness: Double = -1
+  /// 窗口诊断（v0.0.173）：容器所在窗口是不是 key window、有没有被藏；
+  /// mpv 与 AVPlayer 都填；其它引擎恒为默认。presentWindowDiag 是
+  /// present 那一刻插件记的窗口状态（只在 open 回包里有，轮询的 state
+  /// 里是空串——轮询看每秒的 windowIsKey/windowHidden）。
+  var windowIsKey: Bool = false
+  var windowHidden: Bool = false
+  var presentWindowDiag: String = ""
 }
 
 // MARK: - 引擎事件（经 trigger 发回前端，见前端 nativePlayer.ts）
@@ -348,7 +355,10 @@ class NativePlayerPlugin: Plugin {
           present: { [weak self] viewController in self?.present(viewController) }
         ) { result in
           switch result {
-          case .success(let state):
+          case .success(var state):
+            // 诊断（v0.0.173）：present 那一刻的窗口状态随 open 回包出，
+            // 前端 opened 行写出来；轮询的 state 里这字段是空串。
+            state.presentWindowDiag = self.lastPresentDiag
             self.lastPosition = state.position
             self.lastDuration = state.duration
             invoke.resolve(state)
