@@ -84,6 +84,20 @@ pub struct NativePlayerState {
     pub mpv_last_render: i32,
     #[serde(default)]
     pub mpv_on_screen: bool,
+    /// 容器可见性诊断（v0.0.172 起）：区分 present 被丢掉 / 容器进了窗口
+    /// 但没显示 / 视图本身画黑；mpv 与 AVPlayer 都填，其它引擎为默认。
+    /// snapshot_brightness 是 drawHierarchy 快照的平均亮度（0 黑 ~ 1 白，
+    /// -1 = 还没取到）。
+    #[serde(default)]
+    pub container_hidden: bool,
+    #[serde(default)]
+    pub container_alpha: f64,
+    #[serde(default)]
+    pub container_bounds: String,
+    #[serde(default)]
+    pub window_bounds: String,
+    #[serde(default)]
+    pub snapshot_brightness: f64,
 }
 
 /// 向 Swift 插件注册 "native-player"。setup 闭包与 native_player.rs 在同一

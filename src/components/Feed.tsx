@@ -532,13 +532,16 @@ export default function Feed({media, position, active=true, preparing=false, err
     void nativePlayerState().then((s) => {
       if (!mpvPollOkLoggedRef.current) {
         mpvPollOkLoggedRef.current = true;
-        void invoke("debug_log", { msg: `[mpv] [diag] state poll ok, count=${s.mpvLogCount}, loopAlive=${s.mpvEventLoopAlive}, open=${s.mpvOpenDiag}` }).catch(() => {});
+        void invoke("debug_log", { msg: `[${s.engine ?? "native"}] [diag] state poll ok, count=${s.mpvLogCount}, loopAlive=${s.mpvEventLoopAlive}, open=${s.mpvOpenDiag}` }).catch(() => {});
       }
       // 诊断（v0.0.139）：138 真机 mpv 日志行数恒为 0，等日志行永远等
       // 不到，所以每秒直接写一行状态量——位置/时长/是否在播/idle/VO
       // 是否配好/是否在等缓冲/分辨率/事件排空数/日志行数，mpv 卡在哪
       // 一步就看这行怎么变。
-      void invoke("debug_log", { msg: `[mpv] [diag] state pos=${s.position.toFixed(2)} dur=${s.duration.toFixed(2)} playing=${s.playing} idle=${s.mpvIdleActive} vo=${s.mpvVoConfigured} cachePaused=${s.mpvPausedForCache} w=${s.videoWidth} h=${s.videoHeight} drained=${s.mpvEventsDrained} count=${s.mpvLogCount} frames=${s.mpvFramesPresented} noFrame=${s.mpvRenderNoFrame} notReady=${s.mpvRenderNotReady} render=${s.mpvLastRender} onScreen=${s.mpvOnScreen}` }).catch(() => {});
+      // 诊断（v0.0.172）：轮询也覆盖 AVPlayer（黑屏是两个内核共用的容器
+      // 呈现问题，不是 mpv 的 GL 问题）；行尾追加容器可见性——隐藏/透明/
+      // 容器尺寸/窗口尺寸/快照亮度，分“容器没显示”还是“视图本身画黑”。
+      void invoke("debug_log", { msg: `[${s.engine ?? "native"}] [diag] state pos=${s.position.toFixed(2)} dur=${s.duration.toFixed(2)} playing=${s.playing} idle=${s.mpvIdleActive} vo=${s.mpvVoConfigured} cachePaused=${s.mpvPausedForCache} w=${s.videoWidth} h=${s.videoHeight} drained=${s.mpvEventsDrained} count=${s.mpvLogCount} frames=${s.mpvFramesPresented} noFrame=${s.mpvRenderNoFrame} notReady=${s.mpvRenderNotReady} render=${s.mpvLastRender} onScreen=${s.mpvOnScreen} hidden=${s.containerHidden} alpha=${s.containerAlpha.toFixed(2)} cbounds=${s.containerBounds} wbounds=${s.windowBounds} snap=${s.snapshotBrightness.toFixed(3)}` }).catch(() => {});
       if (mpvLogSeenRef.current > 0 && s.mpvLogCount === 0) { finishMpvDiag(); return; }
       flushMpvDiag(s);
     }).catch((e) => {
@@ -613,7 +616,9 @@ export default function Feed({media, position, active=true, preparing=false, err
         // 诊断（v0.0.138）：写清到底哪个引擎打开了，免得轮询没输出时分不清
         // 是 mpv 没打开（回落到别的引擎）还是 mpv 打开了但诊断没出来。
         void invoke("debug_log", { msg: `[diag] native player opened, engine=${engine}` }).catch(() => {});
-        if (engine === "mpv") startMpvDiagPoll();
+        // 诊断轮询（v0.0.172 起也覆盖 AVPlayer）：黑屏是两个内核共用的
+        // 容器呈现问题，AVPlayer 的每秒可见性也要进日志。
+        if (engine === "mpv" || engine === "avplayer") startMpvDiagPoll();
         return true;
       } catch (error) {
         lastError = error instanceof Error ? error.message : String(error);

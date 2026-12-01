@@ -444,6 +444,32 @@ final class MPVEngine: NSObject, NativePlayerEngine {
   private var lastRenderResult: Int32 = -999
   private var containerOnScreen = false
   private var presentDiag = ""
+  /// 容器可见性诊断（v0.0.172）：drawHierarchy 快照的平均亮度（0 黑 ~
+  /// 1 白，-1 = 还没取到），0.5 秒定时器在主线程更新，随 state 一起出。
+  private var snapshotBrightnessValue: Double = -1
+
+  /// 诊断（v0.0.172）：把容器视图画成一张小图，算平均亮度。视图会画但
+  /// 没显示 → 亮度 > 0；视图本身画黑 → ~0。位图格式自己定（RGBA8），
+  /// 不依赖渲染器的像素格式；主线程调（定时器在主线程）。
+  private func snapshotBrightness(of view: UIView) -> Double {
+    let w = 48, h = 104
+    guard
+      let ctx = CGContext(
+        data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+      let data = ctx.data
+    else { return -1 }
+    UIGraphicsPushContext(ctx)
+    view.drawHierarchy(in: CGRect(x: 0, y: 0, width: w, height: h), afterScreenUpdates: false)
+    UIGraphicsPopContext()
+    let bytes = data.bindMemory(to: UInt8.self, capacity: w * h * 4)
+    var sum: Double = 0
+    for i in 0..<(w * h) {
+      sum += (Double(bytes[i * 4]) + Double(bytes[i * 4 + 1]) + Double(bytes[i * 4 + 2])) / 3.0
+    }
+    return sum / Double(w * h) / 255.0
+  }
 
   // hwdec 模式（v0.0.146）：由硬件加速开关决定，open() 里按开关赋值
   // （开 = videotoolbox-copy，关 = no）；诊断行里写出当前模式。
@@ -484,7 +510,14 @@ final class MPVEngine: NSObject, NativePlayerEngine {
       mpvRenderNoFrame: renderSkippedNoFrame,
       mpvRenderNotReady: renderSkippedNotReady,
       mpvLastRender: lastRenderResult,
-      mpvOnScreen: containerOnScreen)
+      mpvOnScreen: containerOnScreen,
+      // 诊断（v0.0.172）：容器可见性——隐藏/透明/尺寸/窗口尺寸现读（便宜，
+      // 不经过定时器），快照亮度走定时器缓存。
+      containerHidden: container?.view.isHidden ?? false,
+      containerAlpha: container?.view.alpha ?? 1,
+      containerBounds: container.map { "\(Int($0.view.bounds.width))x\(Int($0.view.bounds.height))" } ?? "",
+      windowBounds: container?.view.window.map { "\(Int($0.bounds.width))x\(Int($0.bounds.height))" } ?? "none",
+      snapshotBrightness: snapshotBrightnessValue)
   }
 
   /// 引擎被插件丢掉也没调 close() 时也要把 libmpv 句柄销毁，
@@ -533,6 +566,7 @@ final class MPVEngine: NSObject, NativePlayerEngine {
     renderSkippedNotReady = 0
     lastRenderResult = -999
     containerOnScreen = false
+    snapshotBrightnessValue = -1
     presentDiag = ""
     // v0.0.146 硬件加速开关：开 = videotoolbox-copy，关 = 软解（hwdec=no）。
     hwdecMode = hardwareAcceleration ? "videotoolbox-copy" : "no"
@@ -718,6 +752,10 @@ final class MPVEngine: NSObject, NativePlayerEngine {
       guard let self = self else { return }
       // 诊断（v0.0.171）：主线程记容器是否还在窗口里，随 state 一起出。
       self.containerOnScreen = self.container?.view.window != nil
+      // 诊断（v0.0.172）：主线程给容器视图拍一张小快照算亮度，随 state 一起出。
+      if let view = self.container?.view {
+        self.snapshotBrightnessValue = self.snapshotBrightness(of: view)
+      }
       let state = self.currentState
       self.eventHandler?(.time(position: state.position, duration: state.duration, videoSize: self.videoSize))
       self.overlay?.refresh(state: state)
@@ -889,6 +927,7 @@ final class MPVEngine: NSObject, NativePlayerEngine {
     renderSkippedNotReady = 0
     lastRenderResult = -999
     containerOnScreen = false
+    snapshotBrightnessValue = -1
     presentDiag = ""
     videoW = 0
     videoH = 0

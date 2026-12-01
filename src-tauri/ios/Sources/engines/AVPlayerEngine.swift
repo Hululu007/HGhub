@@ -47,6 +47,32 @@ final class AVPlayerEngine: NSObject, NativePlayerEngine {
   /// .closed 只从 viewDidDisappear 里发；不抑制的话切内核时旧引擎的
   /// dismiss 会误触发 .closed，前端以为用户点了 ×、直接退出该集。
   private var suppressClosed = false
+  /// 容器可见性诊断（v0.0.172）：drawHierarchy 快照的平均亮度（0 黑 ~
+  /// 1 白，-1 = 还没取到），0.5 秒进度回调里在主线程更新，随 state 一起出。
+  private var snapshotBrightnessValue: Double = -1
+
+  /// 诊断（v0.0.172）：把容器视图画成一张小图，算平均亮度。视图会画但
+  /// 没显示 → 亮度 > 0；视图本身画黑 → ~0。位图格式自己定（RGBA8），
+  /// 不依赖渲染器的像素格式；主线程调（进度回调在主队列）。
+  private func snapshotBrightness(of view: UIView) -> Double {
+    let w = 48, h = 104
+    guard
+      let ctx = CGContext(
+        data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+      let data = ctx.data
+    else { return -1 }
+    UIGraphicsPushContext(ctx)
+    view.drawHierarchy(in: CGRect(x: 0, y: 0, width: w, height: h), afterScreenUpdates: false)
+    UIGraphicsPopContext()
+    let bytes = data.bindMemory(to: UInt8.self, capacity: w * h * 4)
+    var sum: Double = 0
+    for i in 0..<(w * h) {
+      sum += (Double(bytes[i * 4]) + Double(bytes[i * 4 + 1]) + Double(bytes[i * 4 + 2])) / 3.0
+    }
+    return sum / Double(w * h) / 255.0
+  }
 
   /// “更多播放选项”按钮（contentOverlayView 右上角，分辨率角标下面）。
   private let moreButton: UIButton = {
@@ -111,7 +137,14 @@ final class AVPlayerEngine: NSObject, NativePlayerEngine {
       volume: volume,
       muted: muted,
       videoWidth: Int(size.width),
-      videoHeight: Int(size.height))
+      videoHeight: Int(size.height),
+      // 诊断（v0.0.172）：容器可见性——隐藏/透明/尺寸/窗口尺寸现读（便宜，
+      // 不经过定时器），快照亮度走进度回调缓存。
+      containerHidden: controller?.view.isHidden ?? false,
+      containerAlpha: controller?.view.alpha ?? 1,
+      containerBounds: controller.map { "\(Int($0.view.bounds.width))x\(Int($0.view.bounds.height))" } ?? "",
+      windowBounds: controller?.view.window.map { "\(Int($0.bounds.width))x\(Int($0.bounds.height))" } ?? "none",
+      snapshotBrightness: snapshotBrightnessValue)
   }
 
   func open(
@@ -128,6 +161,7 @@ final class AVPlayerEngine: NSObject, NativePlayerEngine {
     self.playbackEngine = playbackEngine
     self.hardwareAcceleration = hardwareAcceleration
     self.availablePanels = Set(panels)
+    self.snapshotBrightnessValue = -1
     // title 在 AVPlayerViewController 上没有展示位，忽略（不影响播放）。
     // AVPlayer 没有硬解开关：永远用 VideoToolbox 硬解 H.264/HEVC，
     // 不支持的格式直接播不了——hardwareAcceleration 在此忽略。
@@ -177,6 +211,10 @@ final class AVPlayerEngine: NSObject, NativePlayerEngine {
       let position = time.seconds
       guard position.isFinite else { return }
       self.updateResolutionLabel()
+      // 诊断（v0.0.172）：主线程给容器视图拍一张小快照算亮度，随 state 一起出。
+      if let view = self.controller?.view {
+        self.snapshotBrightnessValue = self.snapshotBrightness(of: view)
+      }
       self.eventHandler?(
         .time(position: position, duration: self.currentState.duration, videoSize: self.videoSize))
     }
@@ -232,6 +270,16 @@ final class AVPlayerEngine: NSObject, NativePlayerEngine {
     resolutionLabel.isHidden = true
     updateResolutionLabel()
     present(controller)
+    // 守卫（v0.0.172，与 mpv 同款）：present 被 UIKit 丢掉时
+    // （presentingViewController 仍为空），AVPlayer 会在没上屏的层上继续
+    // 播声音，画面与控制层永远到不了屏幕——直接报失败，让播放链回落，
+    // 不留黑屏有声、退不出来的死局。171 真机 AVPlayer 对照就是这么黑的，
+    // 只是当时没守卫、日志还写了 opened。
+    guard controller.presentingViewController != nil else {
+      close(completion: nil)
+      finish(.failure(NativePlayerUnavailableError(message: "AVPlayer 原生容器没弹出来（present 被丢掉）")))
+      return
+    }
 
     if position > 0 {
       player.seek(
@@ -392,6 +440,7 @@ final class AVPlayerEngine: NSObject, NativePlayerEngine {
     controller = nil
     playerItem = nil
     player = nil
+    snapshotBrightnessValue = -1
   }
 }
 

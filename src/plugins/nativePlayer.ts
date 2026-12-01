@@ -67,6 +67,12 @@ export interface NativePlayerState {
   mpvRenderNotReady: number;
   mpvLastRender: number;
   mpvOnScreen: boolean;
+  /** 容器可见性诊断（v0.0.172 起）：区分 present 被丢掉 / 容器进了窗口但没显示 / 视图本身画黑；mpv 与 AVPlayer 都填，其它引擎为默认。snapshotBrightness 是 drawHierarchy 快照的平均亮度（0 黑 ~ 1 白，-1 = 还没取到）。 */
+  containerHidden: boolean;
+  containerAlpha: number;
+  containerBounds: string;
+  windowBounds: string;
+  snapshotBrightness: number;
 }
 
 export interface NativePlayerTimeEvent {

@@ -103,6 +103,16 @@ struct NativePlayerState: Encodable {
   var mpvRenderNotReady: Int = 0
   var mpvLastRender: Int32 = -999
   var mpvOnScreen: Bool = false
+  /// 容器可见性诊断（v0.0.172）：区分“present 被丢掉 / 容器进了窗口但没
+  /// 显示 / 视图本身画黑”。mpv 与 AVPlayer 都填；其它引擎恒为默认。
+  /// snapshotBrightness 是 drawHierarchy 快照的平均亮度（0 黑 ~ 1 白，
+  /// -1 = 还没取到）；视图会画但没显示 → 亮度 > 0，视图本身画黑 → ~0。
+  /// drawHierarchy 抓不到 GL 内容时 mpv 的视频区会偏黑，读数以覆盖层为准。
+  var containerHidden: Bool = false
+  var containerAlpha: Double = 1
+  var containerBounds: String = ""
+  var windowBounds: String = ""
+  var snapshotBrightness: Double = -1
 }
 
 // MARK: - 引擎事件（经 trigger 发回前端，见前端 nativePlayer.ts）
@@ -219,10 +229,21 @@ class NativePlayerPlugin: Plugin {
   private func present(_ viewController: UIViewController) {
     // 诊断（v0.0.171）：present 那一刻 presenter 是不是正弹着/正收着、
     // 根视图在不在窗口里——重开被丢掉时，看这行就知道撞上了什么。
+    // 诊断（v0.0.172）：再加 key window 存不存在、窗口数、根窗口是不是
+    // key window、presented 链有多深——容器进了层级但没显示时，看这行
+    // 分是窗口问题还是呈现问题。key window 按 OrientationPlugin 的
+    // connectedScenes 路子取，不用已废弃的 UIApplication.shared.keyWindow。
+    let keyWindow = UIApplication.shared.connectedScenes
+      .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
+    let windowCount = UIApplication.shared.connectedScenes
+      .compactMap({ $0 as? UIWindowScene }).flatMap({ $0.windows }).count
     if let root = manager.viewController {
-      lastPresentDiag = "presented=\(root.presentedViewController != nil ? 1 : 0) dismissing=\(root.isBeingDismissed ? 1 : 0) presenting=\(root.isBeingPresented ? 1 : 0) rootWin=\(root.view.window != nil ? 1 : 0)"
+      var chain = 0
+      var vc: UIViewController? = root.presentedViewController
+      while vc != nil { chain += 1; vc = vc?.presentedViewController }
+      lastPresentDiag = "presented=\(root.presentedViewController != nil ? 1 : 0) dismissing=\(root.isBeingDismissed ? 1 : 0) presenting=\(root.isBeingPresented ? 1 : 0) rootWin=\(root.view.window != nil ? 1 : 0) keyWin=\(keyWindow != nil ? 1 : 0) wins=\(windowCount) rootIsKey=\(root.view.window != nil && root.view.window == keyWindow ? 1 : 0) chain=\(chain)"
     } else {
-      lastPresentDiag = "root=nil"
+      lastPresentDiag = "root=nil keyWin=\(keyWindow != nil ? 1 : 0) wins=\(windowCount)"
     }
     manager.viewController?.present(viewController, animated: true, completion: nil)
   }

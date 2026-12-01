@@ -367,7 +367,29 @@ completion 里发，AVPlayer 的 `.closed` 只从 Done 的 viewDidDisappear
   `render<0` → render 调用本身失败；`frames` 在涨还黑 → 合成/上屏
   问题，不在解码渲染。present 报错后面的 `[presented=…]` 看重开撞
   上了什么：`presented=1` 或 `dismissing=1` 就是上一个容器还在，
-  `rootWin=0` 就是根视图不在窗口里。
+  诊断（v0.0.172 起，只加日志 + AVPlayer 补一个 mpv 同款 present 守卫）：
+  171 真机 AVPlayer 对照（2026-12-01 test171c）证明黑屏不是 mpv 的 GL
+  问题——AVPlayer 连播两部都黑屏有声、无任何 UI，mpv 与 AVPlayer 共用
+  的 present/容器呈现路径才是故障点。`NativePlayerState` 增加
+  `containerHidden`（容器视图是否隐藏）、`containerAlpha`（透明度）、
+  `containerBounds`（容器点尺寸）、`windowBounds`（容器所在窗口点尺寸，
+  无窗口时 `none`）、`snapshotBrightness`（drawHierarchy 快照的平均亮度，
+  0 黑 ~ 1 白，-1 = 还没取到；0.5 秒定时器/进度回调在主线程更新）；
+  Rust 侧同名 camelCase 字段透传（`native_player.rs`，`#[serde(default)]`）；
+  present 被丢掉的报错后面再附 `keyWin=<0/1> wins=<窗口数>
+  rootIsKey=<0/1> chain=<presented 链深度>`（present 那一刻记的）。
+  AVPlayerEngine 补上 mpv 同款 present 守卫：present 后
+  `presentingViewController` 仍为空就报失败（“AVPlayer 原生容器没弹出来
+  （present 被丢掉）”），不再静默黑屏播声音。前端轮询也覆盖 AVPlayer
+  （`openNative` 里 mpv 与 avplayer 都起轮询），每秒那行前缀按引擎名
+  出（mpv 的行不变），行尾追加 `hidden=… alpha=… cbounds=…
+  wbounds=… snap=…`。读法：`hidden=true` 或 `alpha=0` 或
+  `cbounds` 为空 → 容器本身被藏住了；`wbounds=none` → 容器没进窗口；
+  `snap` 明显 > 0（视图画出来了）还黑 → 容器没显示到屏幕上；`snap` ~0
+  且上面几项都正常 → 视图本身画黑。注意：drawHierarchy 抓不到 GL 内容
+  时 mpv 的视频区会偏黑，`snap` 以开播头几秒（覆盖层还在）为准；
+  present 报错后面的 `[keyWin=…]` 看窗口问题：`keyWin=0` 就是没有
+  key window，`rootIsKey=0` 就是根视图不在 key window 里。
 
 - **AetherEngine 已接线（未真机验证）**：
   `engines/AetherPlayerEngine.swift`，SPM 上游 6.89.1（FFmpeg n8.1.3）。
