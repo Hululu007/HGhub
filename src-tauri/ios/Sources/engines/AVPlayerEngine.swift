@@ -141,7 +141,7 @@ final class AVPlayerEngine: NSObject, NativePlayerEngine {
       // 诊断（v0.0.172）：容器可见性——隐藏/透明/尺寸/窗口尺寸现读（便宜，
       // 不经过定时器），快照亮度走进度回调缓存。
       containerHidden: controller?.view.isHidden ?? false,
-      containerAlpha: controller?.view.alpha ?? 1,
+      containerAlpha: controller.map { Double($0.view.alpha) } ?? 1,
       containerBounds: controller.map { "\(Int($0.view.bounds.width))x\(Int($0.view.bounds.height))" } ?? "",
       windowBounds: controller?.view.window.map { "\(Int($0.bounds.width))x\(Int($0.bounds.height))" } ?? "none",
       snapshotBrightness: snapshotBrightnessValue)

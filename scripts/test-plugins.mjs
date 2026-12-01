@@ -120,7 +120,7 @@ try {
   await page.waitForFunction(() => document.querySelector(".legacy-search-poster img")?.naturalWidth > 0);
   await page.screenshot({ path: join(output, "library-dark.png") });
   await page.evaluate(() => document.documentElement.classList.add("theme-light")); await page.screenshot({ path: join(output, "library-light.png") }); await page.evaluate(() => document.documentElement.classList.remove("theme-light"));
-  await page.getByRole("button", { name: /合成影像/ }).click(); await page.waitForFunction(() => document.querySelector('video')?.currentTime > 0.2);
+  await page.getByRole("button", { name: /合成影像/ }).click(); await page.getByRole("button", { name: "立即播放", exact: true }).click(); await page.waitForFunction(() => document.querySelector('video')?.currentTime > 0.2);
   await chooseEpisode(page, '普通视频'); await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0.5);
   await page.evaluate(() => { document.querySelector("video").currentTime = 3; }); await page.waitForFunction(() => document.querySelector("video")?.currentTime > 3.2);
   await page.getByLabel("源播放流", { exact: true }).selectOption("1");

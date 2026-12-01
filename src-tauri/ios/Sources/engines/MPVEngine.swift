@@ -514,7 +514,7 @@ final class MPVEngine: NSObject, NativePlayerEngine {
       // 诊断（v0.0.172）：容器可见性——隐藏/透明/尺寸/窗口尺寸现读（便宜，
       // 不经过定时器），快照亮度走定时器缓存。
       containerHidden: container?.view.isHidden ?? false,
-      containerAlpha: container?.view.alpha ?? 1,
+      containerAlpha: container.map { Double($0.view.alpha) } ?? 1,
       containerBounds: container.map { "\(Int($0.view.bounds.width))x\(Int($0.view.bounds.height))" } ?? "",
       windowBounds: container?.view.window.map { "\(Int($0.bounds.width))x\(Int($0.bounds.height))" } ?? "none",
       snapshotBrightness: snapshotBrightnessValue)
