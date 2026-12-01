@@ -432,6 +432,19 @@ final class MPVEngine: NSObject, NativePlayerEngine {
   private var openURLHost: String = ""
   private var eventsDrainedTotal: Int = 0
 
+  // 诊断（v0.0.171）：渲染帧计数——区分“容器没上屏”和“GL 没画出来”。
+  // renderFrame 三条静默返回里，后两条各记一个数（update 回调来了但没
+  // 新帧 / 有新帧但 FBO 没就绪），成功上屏的帧数与最近一次
+  // renderContextRender 返回码也记；0.5 秒定时器在主线程记容器是否还
+  // 在窗口里。present 被接纳那一刻的窗口/尺寸/FBO 记进 presentDiag，
+  // 随 mpvOpenDiag 一起出。
+  private var framesPresentedTotal: Int = 0
+  private var renderSkippedNoFrame: Int = 0
+  private var renderSkippedNotReady: Int = 0
+  private var lastRenderResult: Int32 = -999
+  private var containerOnScreen = false
+  private var presentDiag = ""
+
   // hwdec 模式（v0.0.146）：由硬件加速开关决定，open() 里按开关赋值
   // （开 = videotoolbox-copy，关 = no）；诊断行里写出当前模式。
   // 8 秒自动切软解已取消（v0.0.146）：硬解/软解只由开关控制。
@@ -466,7 +479,12 @@ final class MPVEngine: NSObject, NativePlayerEngine {
       mpvVoConfigured: getFlag("vo-configured"),
       mpvPausedForCache: getFlag("paused-for-cache"),
       mpvEventsDrained: eventsDrainedTotal,
-      mpvOpenDiag: "init=\(initResult) loadfile=\(loadfileResult) render=\(renderResult) hwdec=\(hwdecMode) url=\(openURLScheme)://\(openURLHost)")
+      mpvOpenDiag: "init=\(initResult) loadfile=\(loadfileResult) render=\(renderResult) hwdec=\(hwdecMode) url=\(openURLScheme)://\(openURLHost) \(presentDiag)",
+      mpvFramesPresented: framesPresentedTotal,
+      mpvRenderNoFrame: renderSkippedNoFrame,
+      mpvRenderNotReady: renderSkippedNotReady,
+      mpvLastRender: lastRenderResult,
+      mpvOnScreen: containerOnScreen)
   }
 
   /// 引擎被插件丢掉也没调 close() 时也要把 libmpv 句柄销毁，
@@ -510,6 +528,12 @@ final class MPVEngine: NSObject, NativePlayerEngine {
     initResult = -999
     loadfileResult = -999
     renderResult = -999
+    framesPresentedTotal = 0
+    renderSkippedNoFrame = 0
+    renderSkippedNotReady = 0
+    lastRenderResult = -999
+    containerOnScreen = false
+    presentDiag = ""
     // v0.0.146 硬件加速开关：开 = videotoolbox-copy，关 = 软解（hwdec=no）。
     hwdecMode = hardwareAcceleration ? "videotoolbox-copy" : "no"
     guard let handle = api.create() else {
@@ -546,6 +570,9 @@ final class MPVEngine: NSObject, NativePlayerEngine {
       completion(.failure(NativePlayerUnavailableError(message: "mpv 原生容器没弹出来（present 被丢掉）")))
       return
     }
+    // 诊断（v0.0.171）：present 被接纳也记一笔——容器进没进窗口、容器与
+    // 层尺寸；黑画面时先看这行，分容器没上屏还是 GL 没画出来。
+    presentDiag = "win=\(container.view.window != nil ? 1 : 0) bounds=\(Int(container.view.bounds.width))x\(Int(container.view.bounds.height)) glBounds=\(Int(glView.bounds.width))x\(Int(glView.bounds.height))"
     guard glView.setupGL() else {
       api.terminateDestroy(handle)
       container.dismiss(animated: false, completion: nil)
@@ -554,6 +581,8 @@ final class MPVEngine: NSObject, NativePlayerEngine {
       completion(.failure(NativePlayerUnavailableError(message: "mpv 渲染层建不起来（OpenGL ES 不可用）")))
       return
     }
+    let fboAtOpen = glView.fboSize
+    presentDiag += " fbo=\(fboAtOpen.w)x\(fboAtOpen.h) gl=1"
 
     // vo 必须是 "libmpv"，不能写 "gpu-next"：render API 的 VO 驱动
     // 名就是 libmpv，播放核建 VO 时才会接上前面建好的 render
@@ -687,6 +716,8 @@ final class MPVEngine: NSObject, NativePlayerEngine {
     timer?.invalidate()
     timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
       guard let self = self else { return }
+      // 诊断（v0.0.171）：主线程记容器是否还在窗口里，随 state 一起出。
+      self.containerOnScreen = self.container?.view.window != nil
       let state = self.currentState
       self.eventHandler?(.time(position: state.position, duration: state.duration, videoSize: self.videoSize))
       self.overlay?.refresh(state: state)
@@ -717,8 +748,16 @@ final class MPVEngine: NSObject, NativePlayerEngine {
             glView.makeCurrent()
       else { return }
       let flags = api.renderContextUpdate(renderContext)
-      guard flags & MPV_RENDER_UPDATE_FRAME != 0 else { return }
-      guard glView.isGLReady else { return }
+      // 诊断（v0.0.171）：原来这里两条静默返回——黑画面时看计数长在哪条，
+      // 就知道是没新帧、还是 FBO 没就绪；render 返回码与成功上屏帧数也记。
+      guard flags & MPV_RENDER_UPDATE_FRAME != 0 else {
+        self.renderSkippedNoFrame += 1
+        return
+      }
+      guard glView.isGLReady else {
+        self.renderSkippedNotReady += 1
+        return
+      }
       let size = glView.fboSize
       var fbo = MPVOpenGLFBO(
         fbo: Int32(glView.fboName), w: Int32(size.w), h: Int32(size.h),
@@ -732,9 +771,11 @@ final class MPVEngine: NSObject, NativePlayerEngine {
       let result = params.withUnsafeMutableBufferPointer { paramBuf in
         api.renderContextRender(renderContext, paramBuf.baseAddress)
       }
+      self.lastRenderResult = result
       if result >= 0 {
         glView.presentFramebuffer()
         api.renderContextReportSwap(renderContext)
+        self.framesPresentedTotal += 1
       }
     }
   }
@@ -843,6 +884,12 @@ final class MPVEngine: NSObject, NativePlayerEngine {
     openURLScheme = ""
     openURLHost = ""
     eventsDrainedTotal = 0
+    framesPresentedTotal = 0
+    renderSkippedNoFrame = 0
+    renderSkippedNotReady = 0
+    lastRenderResult = -999
+    containerOnScreen = false
+    presentDiag = ""
     videoW = 0
     videoH = 0
   }

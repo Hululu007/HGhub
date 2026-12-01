@@ -97,6 +97,12 @@ struct NativePlayerState: Encodable {
   var mpvPausedForCache: Bool = false
   var mpvEventsDrained: Int = 0
   var mpvOpenDiag: String = ""
+  /// mpv 诊断（v0.0.171）：渲染帧计数 + 容器是否还在窗口里；其它引擎恒为默认。
+  var mpvFramesPresented: Int = 0
+  var mpvRenderNoFrame: Int = 0
+  var mpvRenderNotReady: Int = 0
+  var mpvLastRender: Int32 = -999
+  var mpvOnScreen: Bool = false
 }
 
 // MARK: - 引擎事件（经 trigger 发回前端，见前端 nativePlayer.ts）
@@ -195,6 +201,9 @@ class NativePlayerPlugin: Plugin {
   private var sessionId: String?
   private var lastPosition: Double = 0
   private var lastDuration: Double = 0
+  /// present 被丢掉时（v0.0.171）：present 那一刻 presenter 的状态，
+  /// open 失败是这条时附在报错后面，前端日志里能看到为什么丢掉。
+  private var lastPresentDiag = ""
 
   private func makeEngine(_ name: String) -> (any NativePlayerEngine)? {
     switch name {
@@ -208,6 +217,13 @@ class NativePlayerPlugin: Plugin {
   }
 
   private func present(_ viewController: UIViewController) {
+    // 诊断（v0.0.171）：present 那一刻 presenter 是不是正弹着/正收着、
+    // 根视图在不在窗口里——重开被丢掉时，看这行就知道撞上了什么。
+    if let root = manager.viewController {
+      lastPresentDiag = "presented=\(root.presentedViewController != nil ? 1 : 0) dismissing=\(root.isBeingDismissed ? 1 : 0) presenting=\(root.isBeingPresented ? 1 : 0) rootWin=\(root.view.window != nil ? 1 : 0)"
+    } else {
+      lastPresentDiag = "root=nil"
+    }
     manager.viewController?.present(viewController, animated: true, completion: nil)
   }
 
@@ -317,7 +333,11 @@ class NativePlayerPlugin: Plugin {
             invoke.resolve(state)
           case .failure(let error):
             self.engine = nil
-            invoke.reject(error.localizedDescription)
+            var message = error.localizedDescription
+            if message.contains("present 被丢掉") {
+              message += " [\(self.lastPresentDiag)]"
+            }
+            invoke.reject(message)
           }
         }
       }

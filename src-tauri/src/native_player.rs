@@ -73,6 +73,17 @@ pub struct NativePlayerState {
     pub mpv_events_drained: u64,
     #[serde(default)]
     pub mpv_open_diag: String,
+    /// mpv 诊断（v0.0.171 起）：渲染帧计数 + 容器是否还在窗口里；其它引擎为默认。
+    #[serde(default)]
+    pub mpv_frames_presented: u64,
+    #[serde(default)]
+    pub mpv_render_no_frame: u64,
+    #[serde(default)]
+    pub mpv_render_not_ready: u64,
+    #[serde(default)]
+    pub mpv_last_render: i32,
+    #[serde(default)]
+    pub mpv_on_screen: bool,
 }
 
 /// 向 Swift 插件注册 "native-player"。setup 闭包与 native_player.rs 在同一

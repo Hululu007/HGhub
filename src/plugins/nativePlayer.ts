@@ -61,6 +61,12 @@ export interface NativePlayerState {
   mpvPausedForCache: boolean;
   mpvEventsDrained: number;
   mpvOpenDiag: string;
+  /** mpv 诊断（v0.0.171 起）：渲染帧计数 + 容器是否还在窗口里；其它引擎为默认。 */
+  mpvFramesPresented: number;
+  mpvRenderNoFrame: number;
+  mpvRenderNotReady: number;
+  mpvLastRender: number;
+  mpvOnScreen: boolean;
 }
 
 export interface NativePlayerTimeEvent {

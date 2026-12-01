@@ -348,6 +348,26 @@ completion 里发，AVPlayer 的 `.closed` 只从 Done 的 viewDidDisappear
   141 能播就是版本修好了硬解，141 不行而 140 行就是硬解配置的问题，
   与版本无关。client.h 已核对：常量与四个结构体与 0.40.0 完全一致
   （API 2.5），Swift 代码不用改。
+  诊断（v0.0.171 起，只加日志、不改行为）：170 真机黑画面分两种——
+  present 被接纳、mpv 在播（vo=true、位置在走）但屏幕全黑；present
+  直接被丢掉、170 的校验抓住报失败。第一种分不清是容器没上屏还是 GL
+  没画出来，第二种重开时第二次被丢掉的原因也看不出来。`NativePlayerState`
+  增加 `mpvFramesPresented`（成功上屏的帧数）、`mpvRenderNoFrame`
+  （update 回调来了但没新帧）、`mpvRenderNotReady`（有新帧但 FBO 没就
+  绪）、`mpvLastRender`（最近一次 renderContextRender 返回码）、
+  `mpvOnScreen`（0.5 秒定时器在主线程记的容器是否还在窗口里）；Rust
+  侧同名 camelCase 字段透传（`native_player.rs`，`#[serde(default)]`）；
+  `mpvOpenDiag` 后面追加 `win=<0/1> bounds=<容器点尺寸>
+  glBounds=<层点尺寸> fbo=<FBO 像素尺寸> gl=<0/1>`（present 被接纳那一
+  刻记的）；present 被丢掉的报错后面附 presenter 状态
+  `[presented=<0/1> dismissing=<0/1> presenting=<0/1> rootWin=<0/1>]`。
+  前端轮询每秒那行追加 `frames=… noFrame=… notReady=… render=…
+  onScreen=…`。读法：`onScreen=false` → 容器没上屏；`frames` 不涨且
+  `noFrame` 在涨 → 解码/VO 没给新帧；`notReady` 在涨 → FBO 没就绪；
+  `render<0` → render 调用本身失败；`frames` 在涨还黑 → 合成/上屏
+  问题，不在解码渲染。present 报错后面的 `[presented=…]` 看重开撞
+  上了什么：`presented=1` 或 `dismissing=1` 就是上一个容器还在，
+  `rootWin=0` 就是根视图不在窗口里。
 
 - **AetherEngine 已接线（未真机验证）**：
   `engines/AetherPlayerEngine.swift`，SPM 上游 6.89.1（FFmpeg n8.1.3）。
