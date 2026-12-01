@@ -408,6 +408,16 @@ completion 里发，AVPlayer 的 `.closed` 只从 Done 的 viewDidDisappear
   window（有别的窗口在上面）；`winKey=true` 且 `winHidden=false`
   还黑 → 窗口没问题，故障在合成层更深处。
 
+  修法（v0.0.174）：173 真机钉死容器在被藏的 WebHome 窗口里——
+  `present()` 用的 `manager.viewController` 跟着当前活动窗口走，用户
+  在 WebHome 里点播时它就是 WebHome 的 VC，容器落在 WebHome 窗口、
+  随 WebHome 一起被藏。改从 key window（WebHome 藏后就是主窗口）
+  的根 VC present；没 key window 时回落到 `manager.viewController`
+  （旧行为）。`lastPresentDiag` 的 `root` 改按实际 presenter 算，
+  修好后 `opened` 行应为 `rootIsKey=1`、每秒那行 `winHidden=false`
+  `winKey=true`。只改 `present()` 一个 funnel，mpv / AVPlayer /
+  Aether 三个引擎同享；173 的诊断字段全部保留，用来验修法。
+
 - **AetherEngine 已接线（未真机验证）**：
   `engines/AetherPlayerEngine.swift`，SPM 上游 6.89.1（FFmpeg n8.1.3）。
   `load(url:startPosition:options:)` + `AetherPlayerView` + `bind(view:)`；

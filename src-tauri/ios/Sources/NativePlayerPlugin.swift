@@ -240,11 +240,17 @@ class NativePlayerPlugin: Plugin {
     // key window、presented 链有多深——容器进了层级但没显示时，看这行
     // 分是窗口问题还是呈现问题。key window 按 OrientationPlugin 的
     // connectedScenes 路子取，不用已废弃的 UIApplication.shared.keyWindow。
+    // 修法（v0.0.174）：173 真机钉死容器在被藏的 WebHome 窗口里——
+    // manager.viewController 跟着当前活动窗口走，用户在 WebHome 里点播
+    // 时它就是 WebHome 的 VC，容器落在 WebHome 窗口、随 WebHome 一起
+    // 被藏。改从 key window（WebHome 藏后就是主窗口）的根 VC present；
+    // 没 key window 时回落到 manager.viewController（旧行为）。
     let keyWindow = UIApplication.shared.connectedScenes
       .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first
     let windowCount = UIApplication.shared.connectedScenes
       .compactMap({ $0 as? UIWindowScene }).flatMap({ $0.windows }).count
-    if let root = manager.viewController {
+    let presenter = keyWindow?.rootViewController ?? manager.viewController
+    if let root = presenter {
       var chain = 0
       var vc: UIViewController? = root.presentedViewController
       while vc != nil { chain += 1; vc = vc?.presentedViewController }
@@ -252,7 +258,7 @@ class NativePlayerPlugin: Plugin {
     } else {
       lastPresentDiag = "root=nil keyWin=\(keyWindow != nil ? 1 : 0) wins=\(windowCount)"
     }
-    manager.viewController?.present(viewController, animated: true, completion: nil)
+    presenter?.present(viewController, animated: true, completion: nil)
   }
 
   private func forwardEvent(_ event: NativePlayerEvent) {
