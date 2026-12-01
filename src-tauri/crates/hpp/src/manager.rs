@@ -2176,10 +2176,11 @@ impl PluginManager {
                 return None;
             }
         };
-        // 原画优先用下载地址（原文件），没有再用转码地址。
-        let (url, kind) = match (resolved.download_url.clone(), resolved.play_url.clone()) {
-            (Some(u), _) => (u, "原画"),
-            (None, Some(u)) => (u, "转码"),
+        // 转码优先：流媒体地址实测快（同片原画下载地址 0-100K/s、转码 10M/s+）；
+        // 没有转码再用原画下载地址兜底。
+        let (url, kind) = match (resolved.play_url.clone(), resolved.download_url.clone()) {
+            (Some(u), _) => (u, "转码"),
+            (None, Some(u)) => (u, "原画"),
             (None, None) => {
                 self.crumb("[crumb] pan 夸克无播放地址");
                 return None;

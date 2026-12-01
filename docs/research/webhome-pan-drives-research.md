@@ -27,7 +27,7 @@ bundle 是 axios 风格：**`response.data` 就是响应体本身（已解析的
 ## 夸克参照（已实现，v0.0.162）
 
 - 登录 4 个 GET：`uop.quark.cn/cas/ajax/getTokenForQrcodeLogin` 拿 token → 二维码内容 `https://su.quark.cn/4_eMHBJ?token=…` → 轮询 `getServiceTicketByQrcodeToken` → `pan.quark.cn/desktop/account/login` 换 `__pus/__uid` cookie + `drive-pc.quark.cn` flush 合并。
-- 分享解析：`shareToken` → `shareDetail` → `save`（转存到自己盘 Wexfnw）→ `task` → `play`/`download` → finally 删转存件；播放优先 `download_url`（原画），没有再用 `play_url`（转码）。
+- 分享解析：`shareToken` → `shareDetail` → `save`（转存到自己盘 Wexfnw）→ `task` → `play`/`download` → finally 删转存件；播放：牛二原版优先 `download_url`（原画），没有再用 `play_url`（转码）——但 HGhub 自 2026-12-02 起改成转码优先（同片实测原画下载地址 0–100K/s、转码 10M/s+），没有转码再用原画兜底。
 - 凭证存 `webhome-pan-tokens.json`，前端只问状态不碰值；token 值不记日志、不经 IPC 返回。
 
 ## 牛二凭证路径表（var nTt，原样）

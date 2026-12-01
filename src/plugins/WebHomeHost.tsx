@@ -5,6 +5,7 @@ import { useStore } from "../store";
 import Feed from "../components/Feed";
 import { pluginError, releaseMedia, type PreparedMedia } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
+import { openWebhome } from "./webhome";
 import { registerBackHandler } from "../back";
 
 /** WebHome 主窗口侧（08 §10）：收 Rust 转发的页面动作。
@@ -45,6 +46,11 @@ export default function WebHomeHost() {
     setDirectError("");
     setDirectActive(true);
     void invoke("webhome_player_state", { playing: false, positionSec: 0, durationSec: 0 }).catch(() => {});
+    // 关原生/播完/点停止后回到 WebHome 详情页：播放开始时 WebHome 窗口
+    // 被藏起来了，只关 Feed 会落回主窗口的 Node源。把窗口重新显示出来，
+    // 详情页还在（窗口只是隐藏，页面状态保留）。
+    const pluginId = current.media.choices.source.pluginId;
+    void openWebhome(pluginId).catch(() => {});
   };
 
   const retryDirect = () => {
