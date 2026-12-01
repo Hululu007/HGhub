@@ -23,6 +23,10 @@ React（Feed.tsx：详情页点选集自动打开 + 更多播放选项菜单里�
   → src-tauri/ios/Sources/engines/ 下各引擎适配（原生全屏 present，退出时发回事件）
   → 前端收到 native-player-time / -ended / -error 后回写进度、-error 回落 WebView；
   -closed（点 × / Done）是退出该集，不再回落 WebView（v0.0.150）
+  mpv 另有两道防黑屏死局的校验（v0.0.170）：present 后容器没弹出来
+  （presentingViewController 为空）直接报失败回落；播着但 10 秒都没配
+  好 VO（有声无画面）也报失败回落。原生容器没盖住屏幕时，点黑屏区域
+  也能关原生并退出该集（与点 × 同路），不被困住。
   → 原生更多面板里需要前端办的事走 native-player-action（切内核、
   硬件加速、SenPlayer、下载、打开前端面板），见“原生更多播放选项”
 ```

@@ -437,6 +437,11 @@ final class MPVEngine: NSObject, NativePlayerEngine {
   // 8 秒自动切软解已取消（v0.0.146）：硬解/软解只由开关控制。
   private var hwdecMode = "videotoolbox-copy"
 
+  /// 画面校验（v0.0.170）：打开的时间点。播着（有声、位置在走）但 10 秒
+  /// 都没配好 VO，说明视频轨没进渲染——报失败让前端回落，不一直黑着
+  /// 播声音。还没开始播（位置不动）时不判，等流。
+  private var openedAt: Date?
+
   /// 分辨率：dwidth/dheight（mpv 实际显示尺寸），没拿到就报未知（.zero）。
   var videoSize: CGSize { CGSize(width: videoW, height: videoH) }
 
@@ -529,6 +534,18 @@ final class MPVEngine: NSObject, NativePlayerEngine {
     self.container = container
     present(container)
     container.view.layoutIfNeeded()
+    // 校验容器真弹出来了：present 被 UIKit 丢掉时（presentingViewController
+    // 仍为空），mpv 会在没上屏的层上继续播声音，画面与控制层永远到不了
+    // 屏幕、点按也落不到覆盖层——直接报失败，让播放链回落，不留黑屏
+    // 有声、退不出来的死局。
+    guard container.presentingViewController != nil else {
+      api.terminateDestroy(handle)
+      container.dismiss(animated: false, completion: nil)
+      self.glView = nil
+      self.container = nil
+      completion(.failure(NativePlayerUnavailableError(message: "mpv 原生容器没弹出来（present 被丢掉）")))
+      return
+    }
     guard glView.setupGL() else {
       api.terminateDestroy(handle)
       container.dismiss(animated: false, completion: nil)
@@ -663,6 +680,7 @@ final class MPVEngine: NSObject, NativePlayerEngine {
     setFlag(handle, "pause", false)
     didFireEnded = false
     didFireError = false
+    openedAt = Date()
     eventLoopAlive = false
     logMessageCount = 0
     recentLogLines = []
@@ -675,6 +693,14 @@ final class MPVEngine: NSObject, NativePlayerEngine {
       if !self.didFireEnded && state.duration > 0 && state.position >= state.duration - 0.3 {
         self.didFireEnded = true
         self.eventHandler?(.ended)
+      }
+      // 画面校验：播着（有声、位置在走）但 10 秒都没配好 VO，视频轨没进
+      // 渲染——报失败让前端回落，不一直黑着播声音。还没开始播（位置不
+      // 动）时不判，等流。
+      if !self.didFireError, let openedAt = self.openedAt,
+         Date().timeIntervalSince(openedAt) >= 10,
+         state.playing, state.position > 0, !state.mpvVoConfigured {
+        self.fireError("mpv 有声无画面（10 秒 VO 未配好），已回落")
       }
     }
     completion(.success(currentState))
@@ -807,6 +833,7 @@ final class MPVEngine: NSObject, NativePlayerEngine {
     container = nil
     didFireEnded = false
     didFireError = false
+    openedAt = nil
     eventLoopAlive = false
     logMessageCount = 0
     recentLogLines = []
@@ -949,10 +976,10 @@ final class MPVEngine: NSObject, NativePlayerEngine {
     eventHandler?(.ended)
   }
 
-  private func fireError() {
+  private func fireError(_ message: String = "mpv 播放失败") {
     guard !didFireError else { return }
     didFireError = true
-    eventHandler?(.error("mpv 播放失败"))
+    eventHandler?(.error(message))
   }
 }
 

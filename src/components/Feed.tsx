@@ -1035,6 +1035,16 @@ export default function Feed({media, position, active=true, preparing=false, err
         clearTapTimer();
         lastTapRef.current.timer = window.setTimeout(() => {
           lastTapRef.current.timer = null;
+          // 原生模式下点黑屏区域：原生容器没盖住屏幕时（present 被丢掉），
+          // 点按落到 WebView——直接关原生并退出该集，不被困住。容器正常
+          // 弹出来时点按到不了 WebView，这支不跑；正在打开的窗口期也不跑。
+          if (nativeHidesInline && !nativePending) {
+            setNativePending(false);
+            finishMpvDiag();
+            void closeNativePlayer().catch(() => {});
+            onBackRef.current?.();
+            return;
+          }
           setClean((c) => !c);
         }, 250) as unknown as number;
       }
