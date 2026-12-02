@@ -150,7 +150,8 @@ class Spider(BaseSpider):
 ## 能用什么包
 
 v1 打进包的纯 Python 包：`requests`（+ `urllib3` / `certifi` / `idna` /
-`charset-normalizer`）、`flask` / `werkzeug`、`beautifulsoup4` / `soupsieve`、
+`charset-normalizer`）、`flask` / `werkzeug`、`beautifulsoup4` / `soupsieve` /
+`typing_extensions`（beautifulsoup4 4.15 起运行时需要）、
 `httpx`。标准库全量可用。`pycryptodome` 3.23.0 自 v2 起已带（AES-CBC 解密可用，
 只打 AES 链的 3 个 `.so`，见 `tools/build-ios-pycryptodome.py`）。
 `lxml` / `pyquery` 仍不带（需要 iOS 交叉编译，还没接）；`pyexecjs` 不在包内
