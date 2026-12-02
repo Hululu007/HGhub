@@ -16,6 +16,10 @@
 2. 导入后它在插件中心显示为 `demo-spider · 内容源 · Python`，默认启用。
 3. 首页、分类、搜索、详情、播放应该全通；搜索会按关键字过滤三条演示数据。
 
+图文另有一份演示源 `examples/demo-articles-spider.py`：只有图文方法、没有视频
+方法，三种形态各两条（文章式图文、漫画/写真、小说），列表每页 3 条共 2 页，
+导入后在该源的分类页里点「图文」进入。
+
 导入的 `.py` 源名字就是源文件自己的名字，原样显示（含标点与 emoji）；没有文件名
 （粘贴代码导入）时取蜘蛛 `getName()` 声明的名字；id 取自文件名词干（这里是 `py.demo-spider`），版本恒为 `1.0.0`。
 更新靠手动重导：重复导入同一文件覆盖同一个插件。
@@ -69,8 +73,12 @@ class Spider(BaseSpider):
 
 | 方法 | 不实现会怎样 |
 | --- | --- |
-| `detailContent(ids)` + `playerContent(flag, id, vipFlags)` | 缺一不可，否则初始化失败 |
-| `homeContent` / `homeVideoContent` / `categoryContent` / `searchContent` 其中至少一个 | 没有内容入口，初始化失败 |
+| `detailContent(ids)` + `playerContent(flag, id, vipFlags)` | 视频源缺一不可，否则初始化失败 |
+| `articleList(pg, parent="")` + `articleDetail(ids)` | 图文源缺一不可，否则初始化失败 |
+| `homeContent` / `homeVideoContent` / `categoryContent` / `searchContent` / `articleList` 其中至少一个 | 没有内容入口，初始化失败 |
+
+视频对与图文对二选一：只做视频的站实现视频对，只做图文（文章、漫画/写真、
+小说）的站实现图文对，不必为凑视频对写空壳方法；两者都做的站两对都实现。
 
 `init(extend="")` 可以不写：类式继承基类的空实现，函数式直接跳过；
 写了就会在加载时被调一次，参数恒为 `""`（v1 没有 `meta.settings`）。
@@ -92,6 +100,22 @@ class Spider(BaseSpider):
   `parse: 0` 是直链；`parse: 1` 只有 url 本身是媒体地址时才按直链处理，
   否则报 `UNSUPPORTED`（TVBox 的 `parse: 1` 是开 WebView 嗅探，宿主没有这个能力）。
   空 url 报“没有返回播放地址”。
+- **图文列表**（`articleList`）：`{"list": [条目, …], "page": 1, "pagecount": 1, "total": 0}`，
+  条目沿用 `vod_*` 字段：`vod_id` 与 `vod_name` 必有；`vod_pic` 作封面；
+  `vod_content`（无则 `vod_remarks`）作简介；`vod_area` / `vod_lang` / `vod_class` 进标签。
+  `parent` 为空时列顶层（书单/文章），非空时列该条目的子列表；子列表条目
+  （小说的书）带 `has_children: true`，点开是章节列表而不是正文。
+- **小说三级**（书 → 目录 → 正文）：一级列书单；二级 `articleList(pg, parent=书id)`
+  列章节，每章 `vod_id` 用 `"书id@@章id@@章名"` 的拼法（与 `playerContent` 的章节
+  入参一致），章节多时蜘蛛侧按页切（建议每页 100 章），并缓存整书目录避免翻页
+  重取；三级 `articleDetail([章id])` 取单章正文（`content_text`）。详情页没有
+  上下章导航，从章节列表点进单章、返回再点下一章。
+- **图文详情**（`articleDetail`）：`{"list": [条目]}`，条目除上面字段外，按形态再加一个正文字段：
+  文章式加 `content_html`（图字混排的 HTML 片段，不要给整页 HTML）；
+  漫画/写真加 `images`（图地址数组，宿主按顺序排成一串 `<img>`）；
+  小说加 `content_text`（分段纯文本）。`images` 与 `content_html` 同时给了，
+  以 `images` 为准；三者全无时详情只有简介，页面回落显示简介，不报错。
+  漫画不要走 TVBox 的 `pics://` 播放线：那是视频形态的分集地址，HPP 图文走 `articles` 形态。
 - **失败**：返回带非 0 `code` 且没有 `list` 的 dict（如 `{"code": -1, "message": "token 失效"}`），
   宿主按上游失败处理；直接把失败吞成空列表时宿主无法区分，按正常空页处理。
 
@@ -100,6 +124,9 @@ class Spider(BaseSpider):
 宿主传参有固定形状，写方法签名时照抄即可：`homeContent` 的 `filter` 恒为 `1`；
 `categoryContent` 的 `pg` 恒为字符串；`detailContent` 的 `ids` 恒为列表；
 `searchContent` 的 `quick` 恒为 `True`；`playerContent` 的 `vipFlags` 恒为空列表。
+`articleList` 的 `pg` 恒为字符串（页码，缺省 `"1"`），`parent` 只在列子列表时才传
+（宿主只在 `parent` 非空时传第二个参数，老写法 `articleList(pg)` 不受影响）；
+`articleDetail` 的 `ids` 恒为列表。
 `homeContent` 可能在同一次初始化里被调多次（分类与首页各取一次），必须幂等。
 
 ## 取数、代理与解析
@@ -115,7 +142,8 @@ class Spider(BaseSpider):
   `localProxy(param)`，返回 `[status, contentType, body, headers]` 四元组。
   演示源里 `localProxy` 用 `act=cover` 返回一张 1×1 透明 PNG，可照抄结构。
 - **解析 HTML**：v1 没有 `lxml`，`self.html()` 会报明错；直接用 `beautifulsoup4`
-  （已打进包）。`pyquery` / `pycryptodome` v1 也不带，需要它们的蜘蛛加载即报明错。
+  （已打进包）。`pyquery` 仍不带，需要它的蜘蛛加载即报明错；`pycryptodome`
+  自 v2 起已带（AES 解密可用）。
 - **日志**：`self.log("…")` 写进该插件的日志面板；`self.setCache` / `getCache` /
   `delCache` 是进程级缓存（按站点隔离），应用重启即失。
 
@@ -123,8 +151,10 @@ class Spider(BaseSpider):
 
 v1 打进包的纯 Python 包：`requests`（+ `urllib3` / `certifi` / `idna` /
 `charset-normalizer`）、`flask` / `werkzeug`、`beautifulsoup4` / `soupsieve`、
-`httpx`。标准库全量可用。`lxml` / `pyquery` / `pycryptodome` 需要 iOS 交叉编译，
-v1 不带；`pyexecjs` 不在包内（它需要本机装 Node）。
+`httpx`。标准库全量可用。`pycryptodome` 3.23.0 自 v2 起已带（AES-CBC 解密可用，
+只打 AES 链的 3 个 `.so`，见 `tools/build-ios-pycryptodome.py`）。
+`lxml` / `pyquery` 仍不带（需要 iOS 交叉编译，还没接）；`pyexecjs` 不在包内
+（它需要本机装 Node）。
 
 ## 限制（v1）
 
@@ -141,6 +171,9 @@ v1 不带；`pyexecjs` 不在包内（它需要本机装 Node）。
   （全模式）；`HG_PY_TEST_V1_ONLY=1 python3 src-tauri/python-sidecar/tests/test_sidecar.py`
   （v1-only 模式，模拟 iOS 缺二进制包的环境）。跑的是本机 CPython 3.12，
   不是 iOS。
+- `.fwork` 机制验证：`python3 src-tauri/python-sidecar/tests/test_crypto_fwork.py`
+  （模拟 iOS 装包后的 Framework 布局，验证 AES 解密；需用装了 pycryptodome
+  的解释器跑，如边车测试 venv）。
 - Rust 集成测试：`cargo test -p hghub-hpp --test python_spider`
   （需在 `src-tauri/crates/hpp` 里跑；该 crate 是 path 依赖，不是 workspace 成员）。
 - iOS 构建与真机播放只能等 CI / 真机验收。

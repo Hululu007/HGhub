@@ -8,6 +8,7 @@
 #
 # 加载时把宿主的 base 包与 Spider / getProxyUrl 注入模块 globals；
 # 类检测只认类自身 __dict__ 里实现的方法，不把基类的空方法误判为有效。
+import os
 import re
 import sys
 import threading
@@ -25,6 +26,45 @@ try:
     import importlib
 
     import Crypto as _RealCrypto
+
+    # iOS .fwork 解析：--install-app 把 app_packages 里的 .so 转成 Framework，
+    # 原位置只留 .fwork 占位文件；pycryptodome 不走 import 系统加载原生库，
+    # 而是按文件路径 dlopen（cffi/ctypes），读不到 .fwork。这里让
+    # pycryptodome_filename 在 .so 缺失时跟随 .fwork 找到 Framework 里的
+    # 二进制。只在 .so 确实缺失时介入，桌面/venv 环境原样返回。
+    # 顺序要求：必须在下面的 Cryptodome 垫片循环之前——垫片循环会
+    # import Crypto.Cipher.AES 等子模块，_raw_api 在那时才绑定这个函数。
+    try:
+        from Crypto.Util import _file_system as _crypto_file_system
+
+        _orig_pycryptodome_filename = _crypto_file_system.pycryptodome_filename
+
+        def _hg_pycryptodome_filename(dir_comps, filename):
+            full = _orig_pycryptodome_filename(dir_comps, filename)
+            if os.path.isfile(full):
+                return full
+            stem, ext = os.path.splitext(full)
+            if ext != ".so":
+                return full
+            fwork_path = stem + ".fwork"
+            try:
+                with open(fwork_path, "r", encoding="utf-8") as f:
+                    rel = f.read().strip()
+            except OSError:
+                return full
+            # .fwork 内容是相对 .app 根目录的路径（Frameworks/<名>.framework/<名>）；
+            # 从 .fwork 所在位置向上找到 app_packages 目录，其父目录即 .app 根目录。
+            parts = fwork_path.split(os.sep)
+            if "app_packages" not in parts or not rel:
+                return full
+            app_root = os.sep.join(parts[: parts.index("app_packages")])
+            candidate = os.path.join(app_root, rel)
+            return candidate if os.path.isfile(candidate) else full
+
+        _crypto_file_system.pycryptodome_filename = _hg_pycryptodome_filename
+    except (ImportError, AttributeError):
+        # 兼容层本身不受影响：.fwork 解析只是 iOS 上的附加路径。
+        pass
 
     _CRYPTODOME_CHILDREN = {
         "Hash": [
@@ -83,7 +123,9 @@ try:
                     sys.modules[f"Cryptodome.{submodule}.{child}"] = importlib.import_module(
                         f"{real_name}.{child}"
                     )
-                except ImportError:
+                except (ImportError, OSError):
+                    # 子模块缺原生 .so 时 load_pycryptodome_raw_lib 报 OSError
+                    #（最小 .so 集只打 AES 链），与缺模块同等对待：跳过。
                     pass
 
         print("Crypto compat layer enabled (Cryptodome -> Crypto)", flush=True)
@@ -150,6 +192,8 @@ class SpiderRunner:
         "detailContent",
         "searchContent",
         "playerContent",
+        "articleList",
+        "articleDetail",
         "localProxy",
         "liveContent",
         "action",
@@ -309,6 +353,8 @@ class SpiderRunner:
                 "detailContent",
                 "searchContent",
                 "playerContent",
+                "articleList",
+                "articleDetail",
                 "action",
             }
             for name, obj in class_candidates:
@@ -531,6 +577,9 @@ class SpiderRunner:
         - detailContent(ids)
         - searchContent(key, quick, pg="1")
         - playerContent(flag, id, vipFlags)
+        - articleList(pg, parent="")：parent 为上级条目 id（小说的书），
+          只在列子条目（章节）时才传；顶层列表只传 pg。
+        - articleDetail(ids)
         """
         if method == "init":
             # init(ext) -> init(extend)。

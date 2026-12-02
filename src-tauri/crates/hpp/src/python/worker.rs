@@ -292,6 +292,8 @@ impl PyWorker {
             "catalog.list" => convert::page(raw),
             "search.search" => convert::page(raw),
             "media.getDetail" => convert::detail(raw),
+            "articles.list" => convert::articles_page(raw),
+            "articles.getDetail" => convert::article_detail(raw),
             "media.resolvePlayback" => {
                 let flag = args
                     .get("playlistId")

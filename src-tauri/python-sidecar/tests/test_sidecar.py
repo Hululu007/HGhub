@@ -19,6 +19,7 @@ import requests
 HERE = os.path.dirname(os.path.abspath(__file__))
 SIDECAR_DIR = os.path.dirname(HERE)
 DEMO = os.path.abspath(os.path.join(HERE, "..", "..", "..", "examples", "demo-spider.py"))
+DEMO_ARTICLES = os.path.abspath(os.path.join(HERE, "..", "..", "..", "examples", "demo-articles-spider.py"))
 VENV_PY = os.path.abspath(
     os.path.join(HERE, "..", "..", "..", "..", "tmp", "pysidecar-test", "venv", "bin", "python")
 )
@@ -405,6 +406,46 @@ class Spider(BaseSpider):
         check("load log spider", r.status_code == 200 and r.json().get("success") is True, r.text[:200])
         status, got = call("lg", "homeContent", [])
         check("log via bridge", status == 200, str(got)[:200])
+
+        # 图文演示源：只有 articleList / articleDetail，没有视频方法。
+        with open(DEMO_ARTICLES, "r", encoding="utf-8") as f:
+            articles_code = f.read()
+        r = requests.post(
+            API + "/load",
+            json={"key": "articles", "code": articles_code, "mediaBase": FAKE_BRIDGE},
+            timeout=15,
+        )
+        check("load demo-articles", r.status_code == 200 and r.json().get("success") is True, r.text[:300])
+        check(
+            "load demo-articles methods",
+            r.status_code == 200
+            and "articleList" in r.json().get("methods", [])
+            and "articleDetail" in r.json().get("methods", [])
+            and "detailContent" not in r.json().get("methods", []),
+            r.text[:300],
+        )
+        status, alist = call("articles", "articleList", ["1"])
+        check("articleList p1", status == 200 and len(alist.get("list", [])) == 3 and alist.get("pagecount") == 2, str(alist)[:200])
+        status, alist2 = call("articles", "articleList", ["2"])
+        check("articleList p2", status == 200 and len(alist2.get("list", [])) == 3, str(alist2)[:200])
+        status, adet = call("articles", "articleDetail", [["comic-island"]])
+        check("articleDetail comic images", status == 200 and len(adet.get("list", [{}])[0].get("images", [])) == 4, str(adet)[:200])
+        status, adet = call("articles", "articleDetail", [["novel-night"]])
+        check("articleDetail novel text", status == 200 and "夜航" in adet.get("list", [{}])[0].get("content_text", ""), str(adet)[:200])
+        status, adet = call("articles", "articleDetail", [["nope"]])
+        check("articleDetail unknown empty", status == 200 and adet.get("list") == [], str(adet)[:200])
+        # 三级小说：书条目带 has_children，articleList 传 parent 列章节。
+        status, blist = call("articles", "articleList", ["1"])
+        book = [i for i in blist.get("list", []) if i.get("vod_id") == "novel-night"]
+        check("novel book has_children", status == 200 and len(book) == 1 and book[0].get("has_children") is True, str(book)[:200])
+        status, ch = call("articles", "articleList", ["1", "novel-night"])
+        check("articleList parent chapters p1", status == 200 and len(ch.get("list", [])) == 3 and ch.get("pagecount") == 2 and ch.get("total") == 5, str(ch)[:200])
+        status, ch2 = call("articles", "articleList", ["2", "novel-night"])
+        check("articleList parent chapters p2", status == 200 and len(ch2.get("list", [])) == 2, str(ch2)[:200])
+        status, cdet = call("articles", "articleDetail", [["novel-night@@c1@@第一章 夜航"]])
+        check("articleDetail chapter text", status == 200 and "午夜过江" in cdet.get("list", [{}])[0].get("content_text", ""), str(cdet)[:200])
+        status, chx = call("articles", "articleList", ["1", "no-such-book"])
+        check("articleList parent unknown empty", status == 200 and chx.get("list") == [], str(chx)[:200])
 
         if V1_ONLY:
             # v1 探测蜘蛛：纯 Python 包可用（且确实从 vendored 目录加载），

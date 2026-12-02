@@ -466,15 +466,17 @@ TVBox Python 蜘蛛不拿 `hg` 对象，拿一个 Python 基类。宿主在解�
   再 `exec` 代码。类检测优先 `BaseSpider` 子类，其次名叫 `Spider` 的类
   （即使不继承基类）；类自身 `__dict__` 里至少实现一个
   `homeContent` / `categoryContent` / `detailContent` / `searchContent` /
-  `playerContent` / `action`，否则按函数式存模块；两种写法都没有时加载失败。
+  `playerContent` / `articleList` / `articleDetail` / `action`，否则按函数式存模块；两种写法都没有时加载失败。
 - 未继承基类的类，宿主为其补上缺失的 `setCache` / `getCache` / `delCache`
   （从 `BaseSpider` 借），并绑定代理上下文（有 `_set_proxy_context` 就调它，
   没有就手写属性并补 `getProxyUrl`）。
 - 方法面探测只认蜘蛛自身实现的方法，不认基类的空方法：`init` 等基类默认
   实现不计入方法面；宿主只在蜘蛛自己实现了 `init` 时才调它（见 [02 §11.4](02-runtime.md)）。
-- 另有兼容层：`Cryptodome` 别名指到 `Crypto`（`pycryptodome` 在 v1 不带时
-  只打 WARNING）；`pyquery.fromstring` 被打补丁，强制用 `lxml.html` +
-  `recover` + `huge_tree`，修大文档截断（同样只在有包时生效）。
+- 另有兼容层：`Cryptodome` 别名指到 `Crypto`（`pycryptodome` 自 v2 起已带；
+  缺包时只打 WARNING）；`pyquery.fromstring` 被打补丁，强制用 `lxml.html` +
+  `recover` + `huge_tree`，修大文档截断（同样只在有包时生效）。iOS 上
+  `.so` 被转成 Framework，`pycryptodome_filename` 有 `.fwork` 解析补丁，
+  让 pycryptodome 按路径 dlopen 时能找到 Framework 里的二进制。
 
 ### 15.2 基类方法表
 
@@ -490,6 +492,8 @@ TVBox Python 蜘蛛不拿 `hg` 对象，拿一个 Python 基类。宿主在解�
 | `detailContent(ids)` | 详情；`ids` 恒为列表（宿主把单个 id 包成 `[id]`） |
 | `searchContent(key, quick, pg="1")` | 搜索；宿主传 `quick=True`，`pg` 为字符串 |
 | `playerContent(flag, id, vipFlags)` | 播放解析；`flag` 是播放线路名（`vod_play_from` 的一项），`vipFlags` 恒为空列表 |
+| `articleList(pg, parent="")` | 图文列表；`pg` 恒为字符串（页码，缺省 `"1"`），`parent` 只在列子列表（小说章节）时才传（上级条目 id），返回 `{"list": […], "page", "pagecount", "total"}`，条目用 `vod_*` 字段（见 [06 §19.2a](06-capabilities.md)）；书条目带 `has_children` 表示点开是章节列表 |
+| `articleDetail(ids)` | 图文详情；`ids` 恒为列表（宿主把单个 id 包成 `[id]`），返回 `{"list": [条目]}`，正文三形态见 [06 §19.2a](06-capabilities.md) |
 | `liveContent(url)` | 直播内容；v1 不映射到 HPP 能力（见 [06 §19](06-capabilities.md)） |
 | `localProxy(param)` | 本地代理：返回 `[status, contentType, body, headers]`（见 §15.3）；`param` 为字典 |
 | `isVideoFormat(url)` | 该地址是不是可直接播放的视频格式 |

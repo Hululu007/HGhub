@@ -314,14 +314,19 @@ v1 只打**纯 Python**包（wheel 里不含 `.so`）：
 | `flask` + `werkzeug` / `jinja2` / `markupsafe` / `blinker` / `click` / `itsdangerous` | 3.1.0 / 3.1.3 / 3.1.6 / 3.0.2 / 1.9.0 / 8.1.8 / 2.2.0 | 边车 HTTP 服务 |
 | `httpx` + `httpcore` / `h11` / `sniffio` | 0.28.1 / 1.0.9 / 0.16.0 / 1.3.1 | 异步 HTTP（蜘蛛可用） |
 | `beautifulsoup4` + `soupsieve` | 4.15.0 / 2.8 | HTML 解析（纯 Python 部分） |
+| `pycryptodome`（仅 AES-CBC 链的 3 个 `.so` + 全部 `.py`） | 3.23.0 | 蜘蛛的 AES 解密（如小说章节）；CI 上 xbuild 交叉编译，见 `tools/build-ios-pycryptodome.py` |
 
 `charset-normalizer` 与 `markupsafe` 的 wheel 里有可选 `.so`，打包时只拷
-`.py`，走纯 Python 回退。**`lxml` / `pyquery` / `pycryptodome` v1 不带**：
-它们含 C 扩展，不能直接把桌面 wheel 的 `.so` 拷进 iOS 包，要在 macOS 上用
-BeeWare 交叉编译环境编出 arm64-apple-ios wheel，再走 `.so`→Framework 流程。
-`base.spider.html()` 在缺 `lxml` 时报明错；`Crypto` 兼容层与 `pyquery.fromstring`
-补丁在缺包时只打 WARNING。`pyexecjs` 不在包内（它需要本机装 Node，
-iOS 包里没有），不要当作已带。
+`.py`，走纯 Python 回退。**`lxml` / `pyquery` 仍不带**：它们含 C 扩展，
+不能直接把桌面 wheel 的 `.so` 拷进 iOS 包，要在 macOS 上用 BeeWare
+交叉编译环境编出 arm64-apple-ios wheel，再走 `.so`→Framework 流程。
+`base.spider.html()` 在缺 `lxml` 时报明错；`pyquery.fromstring` 补丁在
+缺包时只打 WARNING。**`pycryptodome` 自 v2 起带**：同上流程由
+`tools/build-ios-pycryptodome.py` 在 CI 上编出 arm64 iOS wheel（只打
+AES-CBC 链需要的 3 个 `.so`）；注意 pycryptodome 按文件路径 dlopen
+原生库，不走 import 系统，`spider_runner` 的 Crypto 兼容层里有
+`.fwork` 解析补丁（验证见 `tests/test_crypto_fwork.py`）。`pyexecjs` 不在
+包内（它需要本机装 Node，iOS 包里没有），不要当作已带。
 
 ### 11.4 调用、预算与错误
 

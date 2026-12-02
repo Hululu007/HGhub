@@ -51,6 +51,10 @@ node scripts/sync-ios-photo-library.mjs
 # Python 运行时：下载 BeeWare xcframework 并暂存边车源码（gen/apple 里），
 # 链接与装包分别在下面的 xcodebuild 参数与 --install-app 里。
 node scripts/sync-ios-python.mjs
+# pycryptodome v2：macOS 上用 BeeWare xbuild 交叉编译 arm64 iOS wheel，
+# 解进 gen/apple/app_packages/Crypto/（prepare 之后、装包之前跑；
+# 没有 xcframework 时脚本自己跳过，编译失败则整个构建失败）。
+python3 src-tauri/python-sidecar/tools/build-ios-pycryptodome.py
 
 # Node 引擎：下载 nodejs-mobile xcframework 并暂存边车源码（gen/apple 里），
 # 链接与装包分别在下面的 xcodebuild 参数与 --install-app 里。

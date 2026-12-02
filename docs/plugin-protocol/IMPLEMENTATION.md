@@ -161,8 +161,9 @@ Rust 宿主在 `src-tauri/crates/hpp/src/python/`（`scan` 静态扫描与内容
 `localProxy` 接通边车 `/proxy`（与 JS 插件的代理行为一致）；`playerContent` 返回的
 播放地址可带 `siteKey`，由边车绑定归属。site-packages 只打纯 Python 包
 （requests 2.34.2 + urllib3/certifi/idna/charset-normalizer、flask/werkzeug、
-beautifulsoup4/soupsieve、httpx）；`lxml` / `pyquery` / `pycryptodome` 含 C 扩展，
-v1 不带——`base.spider.html()` 在缺 `lxml` 时报明错。导入按内容识别（不认扩展名），
+beautifulsoup4/soupsieve、httpx）；`pycryptodome` 3.23.0 自 v2 起带（只打
+AES-CBC 链的 3 个 `.so`，CI 上 xbuild 交叉编译）；`lxml` / `pyquery` 含 C 扩展，
+仍不带——`base.spider.html()` 在缺 `lxml` 时报明错。导入按内容识别（不认扩展名），
 文件存为插件目录里的 `plugin.py`，meta 派生为 `py.<词干>` / 版本恒 `1.0.0` /
 `runtime: "python"`；文件选择器加了 `py` 筛选，插件中心给 Python 源标 `Python`。
 猫源：源文件存为插件目录里的 `plugin.js`、配置为 `index.config.js`，meta 为 `cat.<订阅>` /
@@ -171,7 +172,8 @@ v1 不带——`base.spider.html()` 在缺 `lxml` 时报明错。导入按内容
 演示源 `examples/demo-spider.py`（Mux 与 BipBop 公开测试流，home/category/detail/search/play 全通）。
 hpp 集成测试 `tests/python_spider.rs` 5 项通过（导入与调用、必需方法缺失报明错、
 形状错误与蜘蛛异常为 INTERNAL、非蜘蛛拒绝与 JS 优先、无 init 仍可初始化）；
-边车 `tests/test_sidecar.py` 全模式与 v1-only 模式（模拟 iOS 缺二进制包）均通过。
+边车 `tests/test_sidecar.py` 全模式与 v1-only 模式（模拟 iOS 缺二进制包）均通过；
+`tests/test_crypto_fwork.py`（.fwork 机制与 AES 解密）通过。
 **iOS 真机编译与设备验收待 CI/真机**：本机无 Xcode，iOS 专属代码用 cfg 隔开，
 非 iOS 目标已验证编译通过；不要把"CI 能编过"写成"真机验收通过"。
 v1 已知缺口：Python 插件没有 `meta.settings`（`init("")` 只传空串）；

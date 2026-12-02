@@ -16,6 +16,8 @@ pub const SPIDER_METHODS: &[&str] = &[
     "detailContent",
     "searchContent",
     "playerContent",
+    "articleList",
+    "articleDetail",
     "localProxy",
     "liveContent",
     "action",
@@ -34,6 +36,8 @@ const CONTENT_METHODS: &[&str] = &[
     "detailContent",
     "searchContent",
     "playerContent",
+    "articleList",
+    "articleDetail",
 ];
 
 /// 静态扫描出的蜘蛛面：写法 + 检测到的方法名。
@@ -209,7 +213,7 @@ pub fn scan_source(code: &str) -> Result<SpiderFace> {
         .any(|m| CONTENT_METHODS.contains(&m.as_str()))
     {
         return Err(PluginError::invalid(
-            "蜘蛛没有实现任何内容方法（homeContent / homeVideoContent / categoryContent / detailContent / searchContent / playerContent）",
+            "蜘蛛没有实现任何内容方法（homeContent / homeVideoContent / categoryContent / detailContent / searchContent / playerContent / articleList / articleDetail）",
         ));
     }
     Ok(SpiderFace {
@@ -303,6 +307,15 @@ def playerContent(flag, id, vipFlags):
     fn single_function_not_python() {
         let code = "def homeContent(filter):\n    return {}\n";
         assert!(!is_python(code));
+    }
+
+    #[test]
+    fn articles_only_spider_detected() {
+        let code = "class Spider(BaseSpider):\n    def articleList(self, pg):\n        return {\"list\": []}\n    def articleDetail(self, ids):\n        return {\"list\": []}\n";
+        assert!(is_python(code));
+        let face = scan_source(code).unwrap();
+        assert!(face.methods.contains(&"articleList".to_string()));
+        assert!(face.methods.contains(&"articleDetail".to_string()));
     }
 
     #[test]

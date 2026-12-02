@@ -8,19 +8,19 @@ import ContentPlayer from "./ContentPlayer";
 import CommentsPanel from "./CommentsPanel";
 import MediaInteractions from "./MediaInteractions";
 
-export function ArticleList({ plugin, onBack, open }: { plugin: InstalledPlugin; onBack: () => void; open: (articleId: string) => void }) {
+export function ArticleList({ plugin, onBack, open, parent, title }: { plugin: InstalledPlugin; onBack: () => void; open: (item: ArticleItem) => void; parent?: string; title?: string }) {
   const request = usePluginRequests(), [page, setPage] = useState<Page<ArticleItem> | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const covers = useAssetUrls(plugin.meta.id, page?.items.flatMap(i => i.cover ? [i.cover] : []) || []); let coverIndex = 0;
   const load = async (cursor?: string) => {
     setBusy(true); setError("");
     try {
-      const result = await request<Page<ArticleItem>>("call", { id: plugin.meta.id, method: "articles.list", args: { cursor, limit: 40 } });
+      const result = await request<Page<ArticleItem>>("call", { id: plugin.meta.id, method: "articles.list", args: { cursor, limit: 40, ...(parent ? { parent } : {}) } });
       setPage(old => ({ ...result, items: cursor && old ? [...old.items, ...result.items.filter(i => !old.items.some(o => o.id === i.id))] : result.items }));
     } catch (e) { setError(pluginError(e)); } finally { setBusy(false); }
   };
   useEffect(() => { void load(); }, []);
-  return <BrowseFrame title={`${plugin.meta.name} · 图文`} tools={<button onClick={onBack}>返回</button>}><Notice error={error}/>
-    {page?.items.map(item => <ArticleCard key={item.id} cover={item.cover ? covers[coverIndex++] : undefined} item={item} open={() => open(item.id)}/>)}
+  return <BrowseFrame title={title ? `${plugin.meta.name} · ${title}` : `${plugin.meta.name} · 图文`} tools={<button onClick={onBack}>返回</button>}><Notice error={error}/>
+    {page?.items.map(item => <ArticleCard key={item.id} cover={item.cover ? covers[coverIndex++] : undefined} item={item} open={() => open(item)}/>)}
     {busy && <p role="status">正在读取图文…</p>}{error && <button onClick={() => void load()}>重试图文</button>}{page && !page.items.length && <p>暂无图文</p>}
     {page?.next && <button disabled={busy} onClick={() => void load(page.next || undefined)}>更多图文</button>}
   </BrowseFrame>;

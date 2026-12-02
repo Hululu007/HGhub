@@ -281,7 +281,7 @@ interface Programme {
 
 ```ts
 articles: {
-  list(params: PageParams, ctx): Page<ArticleItem>
+  list(params: PageParams & { parent?: string }, ctx): Page<ArticleItem>
   getDetail(params: { id: string }, ctx): ArticleDetail
 }
 
@@ -295,6 +295,7 @@ interface ArticleItem {
   stats?: { likes?: number; comments?: number; favorites?: number; hot?: number };
   publishedAt?: number;
   mediaId?: string;          // 关联的作品，宿主提供跳转
+  hasChildren?: boolean;     // 点开是子列表（如小说的书 → 章节列表），不是正文
 }
 
 interface ArticleDetail extends ArticleItem {
@@ -614,10 +615,16 @@ dispose?(): void
 | `search.search` | `searchContent(key, True, pg)`，`pg` 取游标（缺省 `"1"`） | 同上 |
 | `media.getDetail` | `detailContent([id])` | `list[0]` 的 `vod_*` → `MediaDetail`；`vod_play_from` 以 `$$$` 切多线路，`vod_play_url` 以 `#` 切集、以 `$` 切 `标题$地址`；播放列表 id 取线路名（即 `playerContent` 的 `flag`）；空 `list` 报 `NOT_FOUND`，无分集报 `INTERNAL` |
 | `media.resolvePlayback` | `playerContent(flag, id, [])`，`flag` 取 `playlistId`（即详情里的线路名），`id` 取 `episodeId` | `{parse, url, header}` → `PlaybackInfo`：`parse: 0` 直链；`parse: 1` 且 url 本身是媒体地址时按直链处理，否则报 `UNSUPPORTED`（TVBox 的 `parse: 1` 是开 WebView 嗅探，HPP 无对应物）；空 url 报 `CONTENT_LOCKED`；`.m3u8` 为 `hls`，其余为 `progressive`；`header` 只保留字符串值 |
+| `articles.list` | `articleList(pg, parent?)`，`pg` 取游标（缺省 `"1"`），`parent` 取 `parent` 参数（上级条目 id，如小说的书 id；缺省不传第二个参数） | `list[]` 的文章条目 → `ArticleItem`（见 §19.2）；`next = page < pagecount ? str(page+1) : null` |
+| `articles.getDetail` | `articleDetail([id])` | `list[0]` 的文章条目 → `ArticleDetail`；正文三形态见 §19.2；空 `list` 报 `NOT_FOUND`，条目缺 `vod_id` / `vod_name` 报 `INTERNAL` |
 
 参数适配（类式与函数式同一套）：`homeContent` 的 `filter` 恒为 `1`；
 `categoryContent` 的 `pg` 恒为字符串；`detailContent` 的 `ids` 恒为列表；
 `searchContent` 的 `quick` 恒为 `True`；`playerContent` 的 `vipFlags` 恒为空列表。
+`articleList` 的 `pg` 恒为字符串；`parent` 只在列子列表时传（宿主只在
+`parent` 非空时传第二个参数，老蜘蛛 `articleList(pg)` 单参数写法不受影响）；
+`articleDetail` 的 `ids` 恒为列表
+（宿主把单个 id 包成 `[id]`，与 `detailContent` 同一约定）。
 `resolvePlayback` 不接收 `reason` / `codecs` / `maxHeight`：刷新（`reason: "refresh"`）
 会重新跑一次 `playerContent`，蜘蛛不得返回缓存的旧地址。
 
@@ -632,20 +639,47 @@ dispose?(): void
 （消息取 `message` / `msg`，截断到 200 字）；蜘蛛自己把失败吞成空列表时
 宿主无法区分，按正常空页处理。
 
+### 19.2a 文章条目转换
+
+文章条目沿用 `vod_*` 字段名：`vod_id` / `vod_name` 缺一不可（缺失的条目丢弃
+并告警，不使整页失败）；`vod_pic` → `cover`；`vod_content`（无则 `vod_remarks`）
+→ `summary`；`vod_area` / `vod_lang` / `vod_class` → `tags`。`author`、
+`publishedAt`、`mediaId` 本版不映射（蜘蛛给了也不进结果）。`has_children`
+为真（布尔 `true`，或字符串 `"1"` / `"true"`）→ `hasChildren: true`，表示
+该条目点开是子列表而非正文（小说的书 → 章节列表）。
+详情的正文三形态（只取其一作 `contentHtml`，`contentText` 独立）：
+- 漫画/写真：`images: [url, …]`（空字符串丢弃）→ 按顺序排好的
+  `<img src="…">` 串，地址进属性前转义 `&<>"`；
+- 文章式：无 `images` 时 `content_html` → 原样作 `contentHtml`
+  （宿主渲染前按 05 §9 清洗，蜘蛛只返回正文片段，不要返回整页 HTML）；
+- 小说：`content_text` → `contentText`。
+`images` 与 `content_html` 同时给了，以 `images` 为准；三者全无时详情
+只有条目字段，渲染侧回落到 `summary`，不报错。漫画不要走 TVBox 的
+`pics://` 播放线：那是视频形态的分集地址，HPP 图文走 `articles` 形态。
+
+小说三级（书 → 目录 → 正文）：一级 `articleList(pg)` 列书单，书条目带
+`has_children`；二级 `articleList(pg, parent=书id)` 列该书的章节，每章一项，
+`vod_id` 用 `"书id@@章id@@章名"` 的拼法（与 `playerContent` 的章节入参一致），
+章节多时蜘蛛侧按页切（建议每页 100 章），并缓存整书目录避免翻页重取；
+三级 `articleDetail([章id])` 取单章正文（`content_text`）。详情页没有上下章
+导航：从章节列表点进单章、返回再点下一章。
+
 ### 19.3 必需与默认
 
-- **REQUIRED（缺一不可，缺了初始化失败）**：`detailContent` 与 `playerContent`
-  必须同时实现，且至少一个内容入口（`homeContent` / `homeVideoContent` /
-  `categoryContent` / `searchContent`）。
+- **REQUIRED（缺一不可，缺了初始化失败）**：视频源 `detailContent` 与
+  `playerContent` 必须同时实现，或图文源 `articleList` 与 `articleDetail`
+  必须同时实现（二选一；漫画/写真/小说站没有视频方法）；且至少一个内容入口
+  （`homeContent` / `homeVideoContent` / `categoryContent` / `searchContent` /
+  `articleList`）。
 - **DEFAULTED（蜘蛛不实现时宿主兜底，不进能力面）**：`init`——只有蜘蛛自己
   实现了才调（传 `""`）；没实现的用基类空实现（类式）或直接跳过（函数式）。
   `localProxy`——不进能力面，边车代理入口收到请求时才调（见 [04 §15.3](04-host-api.md)）。
   `home.getSections` 的来源选择——有 `homeVideoContent` 用它，否则退回 `homeContent`。
 - **v1 不映射**：蜘蛛的 `liveContent`，以及 HPP 的 `search.suggest`、
   `search.trending`、`transformResource`、`endpoints`、`auth`、`ui`、
-  `comments`、`interact`、`library`、`progress`、`updates`、`articles`、
+  `comments`、`interact`、`library`、`progress`、`updates`、
   `media.listEpisodes`、`media.matchUrl`（除上面已映射的 `media` / `search` /
-  `home` / `feed` / `catalog` 方法外）。蜘蛛实现了这些方法也不会出现在
+  `home` / `feed` / `catalog` / `articles` 方法外）。蜘蛛实现了这些方法也不会出现在
   能力面里；`liveContent` 存在时不报错、不启用。
 - `homeContent` 在同一次初始化里可能被调用多次（`catalog.getCategories`
   与 `home.getSections` 各取一次），蜘蛛**必须**幂等。`setCache` / `getCache` /

@@ -19,6 +19,7 @@ use std::{
 use tokio::net::TcpListener;
 
 const DEMO: &str = include_str!("../../../../examples/demo-spider.py");
+const DEMO_ARTICLES: &str = include_str!("../../../../examples/demo-articles-spider.py");
 
 /// 没有 getName 的蜘蛛：名字取文件词干。
 const NAMELESS_SPIDER: &str = r#"
@@ -35,6 +36,8 @@ def playerContent(flag, id, vipFlags):
 #[derive(Clone, Copy, PartialEq)]
 enum Behavior {
     Normal,
+    /// 只有图文方法（articleList + articleDetail），没有视频方法。
+    ArticlesOnly,
     /// /load 返回的方法面缺 detailContent + playerContent。
     MissingMethods,
     /// categoryContent 返回形状错误的 list。
@@ -54,6 +57,12 @@ struct MockSidecar {
 impl MockSidecar {
     fn methods(&self) -> Vec<&'static str> {
         match self.behavior {
+            Behavior::ArticlesOnly => vec![
+                "init",
+                "articleList",
+                "articleDetail",
+                "localProxy",
+            ],
             Behavior::MissingMethods => vec![
                 "init",
                 "homeContent",
@@ -82,7 +91,7 @@ impl MockSidecar {
         }
     }
 
-    fn call(&self, method: &str) -> Result<Value, (u16, Value)> {
+    fn call(&self, method: &str, args: &Value) -> Result<Value, (u16, Value)> {
         self.calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match self.behavior {
@@ -100,6 +109,78 @@ impl MockSidecar {
                 return Ok(json!({"list": "不是数组", "page": 1}));
             }
             _ => {}
+        }
+        // 图文演示源的三形态各取一条：与 examples/demo-articles-spider.py 同形。
+        let article_item = |id: &str| match id {
+            "art-city" => json!({
+                "vod_id": "art-city",
+                "vod_name": "城市夜读：灯火里的旧书摊",
+                "vod_pic": "https://example.invalid/art-city.jpg",
+                "vod_content": "一篇图字混排的文章",
+                "vod_class": "文章",
+                "content_html": "<p>正文</p><img src=\"https://example.invalid/a1.jpg\">",
+            }),
+            "comic-island" => json!({
+                "vod_id": "comic-island",
+                "vod_name": "演示写真 · 海岛假日",
+                "vod_pic": "https://example.invalid/comic.jpg",
+                "vod_content": "一章 4 张图的写真集",
+                "vod_class": "写真",
+                "images": [
+                    "https://example.invalid/i1.jpg",
+                    "https://example.invalid/i2.jpg",
+                    "https://example.invalid/i3.jpg",
+                    "https://example.invalid/i4.jpg",
+                ],
+            }),
+            _ => json!({
+                "vod_id": "novel-night",
+                "vod_name": "演示小说 · 夜航",
+                "vod_pic": "https://example.invalid/novel.jpg",
+                "vod_content": "第一章：夜航",
+                "vod_class": "小说",
+                "has_children": true,
+                "content_text": "第一章 夜航\n\n船在午夜过江。",
+            }),
+        };
+        if self.behavior == Behavior::ArticlesOnly {
+            return Ok(match method {
+                "init" => json!(""),
+                "articleList" => {
+                    let parent = args.get(1).and_then(Value::as_str).unwrap_or("");
+                    if parent == "novel-night" {
+                        json!({
+                            "list": [
+                                {"vod_id": "novel-night@@c1@@第一章 夜航", "vod_name": "第一章 夜航", "vod_remarks": "第1章 · 共2章"},
+                                {"vod_id": "novel-night@@c2@@第二章 雨夜", "vod_name": "第二章 雨夜", "vod_remarks": "第2章 · 共2章"},
+                            ],
+                            "page": 1, "pagecount": 1, "total": 2,
+                        })
+                    } else {
+                        json!({
+                            "list": [article_item("art-city"), article_item("comic-island"), article_item("novel-night")],
+                            "page": 1, "pagecount": 2, "total": 6,
+                        })
+                    }
+                }
+                "articleDetail" => {
+                    let id = args.get(0).and_then(|a| a.get(0)).and_then(Value::as_str).unwrap_or("");
+                    if id.contains("@@") {
+                        let title = id.split("@@").nth(2).unwrap_or("章节");
+                        json!({"list": [{
+                            "vod_id": id,
+                            "vod_name": title,
+                            "content_text": "章节正文",
+                        }]})
+                    } else if ["art-city", "comic-island", "novel-night"].contains(&id) {
+                        json!({"list": [article_item(id)]})
+                    } else {
+                        json!({"list": []})
+                    }
+                }
+                "localProxy" => json!([200, "text/plain", "ok", {}]),
+                _ => return Err((500, json!({"error": "Method not found"}))),
+            });
         }
         let vod = json!({
             "vod_id": "v1",
@@ -226,7 +307,8 @@ async fn start_mock_handle(
                 let state = call_state.clone();
                 async move {
                     let method = body["method"].as_str().unwrap_or("").to_string();
-                    match state.call(&method) {
+                    let args = body["args"].clone();
+                    match state.call(&method, &args) {
                         Ok(v) => (axum::http::StatusCode::OK, Json(v)),
                         Err((status, v)) => (
                             axum::http::StatusCode::from_u16(status).unwrap(),
@@ -412,6 +494,186 @@ async fn python_spider_import_and_calls() {
     assert_eq!(streams.len(), 1);
     assert_eq!(streams[0]["url"], json!("https://example.invalid/a.m3u8"));
     assert_eq!(streams[0]["format"], json!("hls"));
+}
+
+#[tokio::test]
+async fn python_spider_articles_only() {
+    // 只有图文方法的蜘蛛能初始化：articleList + articleDetail 与视频对等效。
+    let (manager, _dir) = manager_with_docs(
+        Behavior::ArticlesOnly,
+        HashMap::from([(
+            "content://documents/demo-articles-spider.py".to_string(),
+            DEMO_ARTICLES.as_bytes().to_vec(),
+        )]),
+    )
+    .await;
+    let preview = manager
+        .preview_import(
+            vec!["content://documents/demo-articles-spider.py".into()],
+            "documents",
+        )
+        .await
+        .unwrap();
+    assert_eq!(preview.items.len(), 1);
+    assert!(preview.items[0].error.is_none(), "{:?}", preview.items[0].error);
+    assert_eq!(preview.items[0].id, "py.demo-articles-spider");
+    let keys: Vec<String> = preview.items.iter().map(|i| i.key.clone()).collect();
+    manager
+        .apply_import(&preview.token, keys, false, false, "test")
+        .await
+        .unwrap();
+
+    let infos = manager.list().await;
+    assert_eq!(infos.len(), 1);
+    assert_eq!(infos[0].status.as_str(), "ready");
+    assert!(infos[0].methods.contains(&"articles.list".to_string()));
+    assert!(infos[0].methods.contains(&"articles.getDetail".to_string()));
+    assert!(!infos[0].methods.contains(&"media.getDetail".to_string()));
+
+    // 列表：三形态各一条，游标是页码字符串。
+    let page = manager
+        .call(
+            "py.demo-articles-spider",
+            "articles.list",
+            json!({}),
+            "t1".into(),
+        )
+        .await
+        .unwrap();
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["id"], json!("art-city"));
+    assert_eq!(items[0]["summary"], json!("一篇图字混排的文章"));
+    assert_eq!(page["next"], json!("2"));
+    assert_eq!(page["total"], json!(6));
+
+    // 文章式：content_html 原样过。
+    let detail = manager
+        .call(
+            "py.demo-articles-spider",
+            "articles.getDetail",
+            json!({"id": "art-city"}),
+            "t2".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        detail["contentHtml"],
+        json!("<p>正文</p><img src=\"https://example.invalid/a1.jpg\">")
+    );
+
+    // 漫画/写真：images 按顺序排成 <img>。
+    let detail = manager
+        .call(
+            "py.demo-articles-spider",
+            "articles.getDetail",
+            json!({"id": "comic-island"}),
+            "t3".into(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        detail["contentHtml"],
+        json!("<img src=\"https://example.invalid/i1.jpg\"><img src=\"https://example.invalid/i2.jpg\"><img src=\"https://example.invalid/i3.jpg\"><img src=\"https://example.invalid/i4.jpg\">")
+    );
+    assert!(detail.get("contentText").is_none());
+
+    // 小说：只有 contentText，不造空 contentHtml。
+    let detail = manager
+        .call(
+            "py.demo-articles-spider",
+            "articles.getDetail",
+            json!({"id": "novel-night"}),
+            "t4".into(),
+        )
+        .await
+        .unwrap();
+    assert!(detail.get("contentHtml").is_none());
+    assert_eq!(
+        detail["contentText"],
+        json!("第一章 夜航\n\n船在午夜过江。")
+    );
+
+    // 不存在的 id 报 NOT_FOUND。
+    let err = manager
+        .call(
+            "py.demo-articles-spider",
+            "articles.getDetail",
+            json!({"id": "nope"}),
+            "t5".into(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "NOT_FOUND");
+}
+
+#[tokio::test]
+async fn python_spider_articles_novel_parent() {
+    // 三级小说：书条目带 hasChildren，点开按 parent 列章节，再点章节取正文。
+    let (manager, _dir) = manager_with_docs(
+        Behavior::ArticlesOnly,
+        HashMap::from([(
+            "content://documents/demo-articles-spider.py".to_string(),
+            DEMO_ARTICLES.as_bytes().to_vec(),
+        )]),
+    )
+    .await;
+    let preview = manager
+        .preview_import(
+            vec!["content://documents/demo-articles-spider.py".into()],
+            "documents",
+        )
+        .await
+        .unwrap();
+    let keys: Vec<String> = preview.items.iter().map(|i| i.key.clone()).collect();
+    manager
+        .apply_import(&preview.token, keys, false, false, "test")
+        .await
+        .unwrap();
+
+    // 一级列表里的书带 hasChildren。
+    let page = manager
+        .call(
+            "py.demo-articles-spider",
+            "articles.list",
+            json!({}),
+            "n1".into(),
+        )
+        .await
+        .unwrap();
+    let items = page["items"].as_array().unwrap();
+    assert_eq!(items[2]["id"], json!("novel-night"));
+    assert_eq!(items[2]["hasChildren"], json!(true));
+
+    // 二级：按 parent 列章节。
+    let chapters = manager
+        .call(
+            "py.demo-articles-spider",
+            "articles.list",
+            json!({"parent": "novel-night"}),
+            "n2".into(),
+        )
+        .await
+        .unwrap();
+    let citems = chapters["items"].as_array().unwrap();
+    assert_eq!(citems.len(), 2);
+    assert_eq!(citems[0]["id"], json!("novel-night@@c1@@第一章 夜航"));
+    assert_eq!(citems[0]["summary"], json!("第1章 · 共2章"));
+    assert!(chapters["next"].is_null());
+    assert_eq!(chapters["total"], json!(2));
+
+    // 三级：章节详情只有 contentText。
+    let detail = manager
+        .call(
+            "py.demo-articles-spider",
+            "articles.getDetail",
+            json!({"id": "novel-night@@c1@@第一章 夜航"}),
+            "n3".into(),
+        )
+        .await
+        .unwrap();
+    assert!(detail.get("contentHtml").is_none());
+    assert_eq!(detail["contentText"], json!("章节正文"));
 }
 
 #[tokio::test]

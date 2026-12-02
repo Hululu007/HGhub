@@ -385,6 +385,7 @@ fn article(v: Value, http: bool, detail: bool, w: &mut Vec<String>) -> Result<Va
     text(&mut o, "title", 200)?;
     text(&mut o, "summary", 5000)?;
     count(&o, "publishedAt")?;
+    boolean(&o, "hasChildren")?;
     if o.contains_key("mediaId") {
         id(&o, "mediaId")?;
     }
@@ -451,6 +452,7 @@ fn article(v: Value, http: bool, detail: bool, w: &mut Vec<String>) -> Result<Va
                 "stats",
                 "publishedAt",
                 "mediaId",
+                "hasChildren",
                 "contentHtml",
                 "contentText",
                 "streams",
@@ -470,6 +472,7 @@ fn article(v: Value, http: bool, detail: bool, w: &mut Vec<String>) -> Result<Va
                 "stats",
                 "publishedAt",
                 "mediaId",
+                "hasChildren",
             ],
         );
     }
@@ -494,6 +497,36 @@ mod tests {
         assert_eq!(warnings.len(), 4);
         assert_eq!(warnings[0], "items[1].id: 重复条目已丢弃");
         assert_eq!(warnings[3], "items: 重复条目已丢弃 8 条（仅列出前 3 条）");
+    }
+
+    #[test]
+    fn article_keeps_has_children() {
+        let mut w = Vec::new();
+        let out = article(
+            json!({"id": "b1", "title": "书", "hasChildren": true}),
+            false,
+            false,
+            &mut w,
+        )
+        .unwrap();
+        assert_eq!(out["hasChildren"], json!(true));
+        let out = article(json!({"id": "a1", "title": "文"}), false, false, &mut w).unwrap();
+        assert!(out.get("hasChildren").is_none());
+        let out = article(
+            json!({"id": "b1", "title": "书", "hasChildren": true}),
+            false,
+            true,
+            &mut w,
+        )
+        .unwrap();
+        assert_eq!(out["hasChildren"], json!(true));
+        assert!(article(
+            json!({"id": "b1", "title": "书", "hasChildren": "yes"}),
+            false,
+            false,
+            &mut w
+        )
+        .is_err());
     }
 
     #[test]
