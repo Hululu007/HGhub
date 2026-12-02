@@ -79,6 +79,38 @@ def check_arm64_macho(path):
         raise SystemExit(f"{path} 不是 arm64 Mach-O（magic={magic:#x} cputype={cputype:#x}）")
 
 
+def find_python312():
+    # xbuild 要求 venv 的 Python 版本与 sysconfig 一致：xcframework 是
+    # Python-Apple-support 3.12-b13，venv 必须用 Python 3.12 建。
+    # runner 默认的 python3 可能是 3.15（xbuild 会报
+    # "target venv is Python 3.15.2; build details file is for Python 3.12"），
+    # 所以这里显式找 3.12；找不到就报错退出，不静默回落到默认版本。
+    candidates = []
+    found = shutil.which("python3.12")
+    if found:
+        candidates.append(Path(found))
+    for base in ("/opt/homebrew/opt/python@3.12/bin/python3.12",
+                 "/usr/local/opt/python@3.12/bin/python3.12"):
+        candidates.append(Path(base))
+    # GitHub runner 的 hostedtoolcache（setup-python 装的版本）。
+    candidates += sorted(Path("/opt/hostedtoolcache/Python").glob("3.12.*/arm64/bin/python"))
+    for cand in candidates:
+        if not cand.is_file():
+            continue
+        try:
+            out = subprocess.run([str(cand), "--version"], capture_output=True,
+                                 text=True, timeout=30).stdout.strip()
+        except Exception:
+            continue
+        if out.startswith("Python 3.12."):
+            log(f"建 venv 用 {cand}（{out}）")
+            return cand
+    raise SystemExit(
+        "找不到 Python 3.12：xbuild 要求 venv 与 sysconfig 同为 3.12，"
+        "请先 brew install python@3.12（或在 CI 里加 actions/setup-python 3.12）"
+    )
+
+
 def main():
     import argparse
 
@@ -130,14 +162,20 @@ def main():
             raise SystemExit(f"sdist sha256 不符：期望 {SDIST_SHA256}，实际 {digest}")
         log(f"sdist 已校验（{sdists[0].name}）")
 
-        # 2. 解包 sdist，建 xbuild 专用 venv。
+        # 2. 解包 sdist，建 xbuild 专用 venv（必须用 Python 3.12，与 sysconfig 一致）。
         sdist_dir = tmp / "src"
         sdist_dir.mkdir()
         run(["tar", "-xzf", str(sdists[0]), "-C", str(sdist_dir)])
         (sdist_root,) = [p for p in sdist_dir.iterdir() if p.is_dir()]
+        venv_python312 = find_python312()
         venv = tmp / "venv"
-        run([sys.executable, "-m", "venv", str(venv)])
+        run([str(venv_python312), "-m", "venv", str(venv)])
         venv_python = venv / "bin" / "python"
+        venv_version = subprocess.run(
+            [str(venv_python), "--version"], capture_output=True, text=True
+        ).stdout.strip()
+        if not venv_version.startswith("Python 3.12."):
+            raise SystemExit(f"venv Python 版本不对：{venv_version}（应为 3.12.x）")
         run(
             [str(venv_python), "-m", "pip", "install", "-q", f"xbuild=={XBUILD_VERSION}"],
             stdout=subprocess.DEVNULL,
