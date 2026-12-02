@@ -205,6 +205,7 @@ interface Category {
   children?: Category[];        // 至多两层
   filters?: Filter[];
   sorts?: FilterOption[];
+  kind?: "article";             // 图文分类：点按进图文列表，不走 catalog.list
 }
 
 interface Filter {
@@ -219,6 +220,9 @@ interface FilterOption { id: string; label: string }
 
 - 过滤器可以随分类静态给出（`Category.filters`），也可以按需取（`getFilters`，适合过滤项随分类变化的上游）。
   两者都有时以 `getFilters` 的结果为准。
+- `kind` 为 `"article"` 的分类是图文分类：分类页点按它进图文列表
+  （`articles.list`，`parent` 传分类 id），不调 `catalog.list`；它的预览
+  也是图文条目。没标 `kind` 的分类保持原样，走视频链。
 - `sorts` 用于表达上游的排序方式（最新、最热、评分等）。上游的榜单可以做成一个固定的分类加一组排序项。
 - 宿主**应当**缓存分类树，至少在一次会话内不重复请求。
 - 分类页按插件分栏展示（见 [08 §4](08-frontend.md)）。
@@ -608,7 +612,7 @@ dispose?(): void
 
 | HPP 方法 | 蜘蛛方法（宿主传参） | 返回值转换 |
 | --- | --- | --- |
-| `catalog.getCategories` | `homeContent(1)`，取 `class[]` | `type_id` / `type_name` → `Category{id, label}`；缺 `class` 报 `INTERNAL` |
+| `catalog.getCategories` | `homeContent(1)`，取 `class[]` | `type_id` / `type_name` → `Category{id, label}`；`class` 条目带 `kind: "article"` 时透传为 `Category.kind`，其余 `kind` 值忽略；缺 `class` 报 `INTERNAL` |
 | `home.getSections` | 有 `homeVideoContent` 时调它（取 `list[]`，包成一个 `id: "hot"`、`layout: "row"` 的分区）；否则调 `homeContent(1)`（取 `list[]`，包成 `id: "home"`、`layout: "grid"` 的分区）。两者不同时调，避免两份推荐打架 | `list[]` 的 `vod_*` 条目 → `MediaItem`（见 §19.2） |
 | `feed.list` | `homeVideoContent()`，取 `list[]` | 同上，分页游标就是页码字符串 |
 | `catalog.list` | `categoryContent(tid, pg, {}, extend)`，`tid` 取 `categoryId`，`pg` 取游标（缺省 `"1"`），`extend` 为 `{sort}` 或 `null` | 同上；`next = page < pagecount ? str(page+1) : null` |
@@ -634,6 +638,8 @@ dispose?(): void
 `vod_pic` → `cover`；`vod_remarks` ≤ 8 字作 `badge`，长了进 `description`；
 `vod_content` → `description`；`vod_year` 能解析成数字时 → `year`；
 `vod_area` / `vod_lang` / `vod_class` → `tags`；`vod_episode_count` → `episodeCount`。
+`kind` 为 `\"article\"` 时透传到 `MediaItem.kind`（其他值忽略）：这类条目是图文内容，
+点按进图文详情，不走视频详情；详情条目同样透传，视频详情页收到后改去图文详情。
 详情独有：`vod_actor` / `vod_director` 按 `,`、`，`、`/` 切 → `people[{name, role}]`。
 蜘蛛返回的 dict 带非 0 的 `code` 且没有 `list` 时，按 `UPSTREAM_ERROR` 处理
 （消息取 `message` / `msg`，截断到 200 字）；蜘蛛自己把失败吞成空列表时

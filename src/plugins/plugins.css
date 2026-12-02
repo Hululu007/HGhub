@@ -162,3 +162,35 @@
 .hpp-setting{flex-wrap:wrap}
 .hpp-cards{grid-template-columns:repeat(auto-fill,minmax(125px,1fr))}}
 
+
+/* 漫画阅读器（纯图文章）：全屏黑底，点屏幕中间唤醒菜单。 */
+.hpp-reader{position:absolute;inset:0;background:#000;color:#fff;overflow:hidden;z-index:5}
+.hpp-reader-stage{position:absolute;inset:0;scrollbar-width:none}
+.hpp-reader-stage::-webkit-scrollbar{display:none}
+.hpp-reader-stage-h{display:flex;overflow-x:auto;scroll-snap-type:x mandatory}
+.hpp-reader-stage-v{display:block;overflow-y:auto}
+.hpp-reader-page{flex:0 0 100%;height:100%;scroll-snap-align:start;display:flex;align-items:center;justify-content:center;min-width:0}
+.hpp-reader-page img{max-width:100%;max-height:100%;object-fit:contain}
+.hpp-reader-page img.half{max-width:50%}
+.hpp-reader-scroll img{display:block;width:100%}
+.hpp-reader-bar{position:absolute;left:0;right:0;z-index:3;display:flex;align-items:center;gap:10px;color:#fff}
+.hpp-reader-top{top:0;padding:calc(var(--sat,0px) + 8px) 14px 18px;background:linear-gradient(rgba(0,0,0,.75),transparent)}
+.hpp-reader-top strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px}
+.hpp-reader-top button,.hpp-reader-bottom button{display:flex;align-items:center;gap:4px;background:none;border:0;color:#fff;padding:6px}
+.hpp-reader-bottom{bottom:0;padding:14px 14px calc(var(--sab,0px) + 10px);background:linear-gradient(transparent,rgba(0,0,0,.75))}
+.hpp-reader-bottom input[type=range]{flex:1;min-width:0;accent-color:#fff}
+.hpp-reader-pos{font-size:12px;white-space:nowrap;opacity:.9}
+.hpp-reader-bottom button:disabled{opacity:.35}
+.hpp-reader-chapters{position:absolute;top:calc(var(--sat,0px) + 56px);right:10px;z-index:4;width:min(78vw,320px);max-height:62%;overflow:auto;background:rgba(20,20,22,.96);border-radius:12px;padding:8px}
+.hpp-reader-chapters button{display:flex;gap:8px;width:100%;text-align:left;background:none;border:0;color:#fff;padding:9px 8px;border-radius:8px;font-size:14px}
+.hpp-reader-chapters button[aria-current=true]{background:rgba(255,255,255,.14)}
+.hpp-reader-chapters button span{opacity:.55}
+.hpp-reader-panel-head{display:flex;align-items:center;justify-content:space-between}
+.hpp-reader-panel-head h2{font-size:13px;opacity:.7;margin:4px 8px 8px}
+.hpp-reader-panel-head button{background:none;border:0;color:#fff;padding:6px 8px;font-size:13px}
+.hpp-reader-settings{position:absolute;left:0;right:0;bottom:0;z-index:4;background:rgba(20,20,22,.97);border-radius:16px 16px 0 0;padding:10px 16px calc(var(--sab,0px) + 16px)}
+.hpp-reader-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;font-size:14px}
+.hpp-reader-seg{display:flex;gap:6px}
+.hpp-reader-seg button{background:rgba(255,255,255,.12);border:0;color:#fff;border-radius:8px;padding:7px 12px;font-size:13px}
+.hpp-reader-seg button[aria-pressed=true]{background:#fff;color:#000}
+.hpp-reader-error{color:#ff9a9a;font-size:12px;margin:6px 0 0}

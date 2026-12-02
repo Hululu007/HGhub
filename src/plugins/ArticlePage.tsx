@@ -1,5 +1,5 @@
-import { createElement, useEffect, useMemo, useState, type ReactNode } from "react";
-import type { ArticleDetail, ArticleItem, Page } from "./protocol";
+import { createElement, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import type { ArticleDetail, ArticleItem, ArticleSibling, Page } from "./protocol";
 import { openPluginLink, pluginError, type InstalledPlugin } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
 import { BrowseFrame, Notice } from "./BrowsePages";
@@ -7,10 +7,14 @@ import { useAssetUrls } from "./MediaCards";
 import ContentPlayer from "./ContentPlayer";
 import CommentsPanel from "./CommentsPanel";
 import MediaInteractions from "./MediaInteractions";
+import { useStore, type ComicReadingMode } from "../store";
+import { setMobileOrientation } from "../orientation";
+import { IBack, IList, INext, ISettings } from "../icons";
 
-export function ArticleList({ plugin, onBack, open, parent, title }: { plugin: InstalledPlugin; onBack: () => void; open: (item: ArticleItem) => void; parent?: string; title?: string }) {
+export function ArticleList({ plugin, onBack, open, parent, title }: { plugin: InstalledPlugin; onBack: () => void; open: (item: ArticleItem, siblings?: ArticleSibling[], index?: number) => void; parent?: string; title?: string }) {
   const request = usePluginRequests(), [page, setPage] = useState<Page<ArticleItem> | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState("");
   const covers = useAssetUrls(plugin.meta.id, page?.items.flatMap(i => i.cover ? [i.cover] : []) || []); let coverIndex = 0;
+  const siblings = page?.items.map(i => ({ id: i.id, title: i.title }));
   const load = async (cursor?: string) => {
     setBusy(true); setError("");
     try {
@@ -20,7 +24,7 @@ export function ArticleList({ plugin, onBack, open, parent, title }: { plugin: I
   };
   useEffect(() => { void load(); }, []);
   return <BrowseFrame title={title ? `${plugin.meta.name} · ${title}` : `${plugin.meta.name} · 图文`} tools={<button onClick={onBack}>返回</button>}><Notice error={error}/>
-    {page?.items.map(item => <ArticleCard key={item.id} cover={item.cover ? covers[coverIndex++] : undefined} item={item} open={() => open(item)}/>)}
+    {page?.items.map((item, i) => <ArticleCard key={item.id} cover={item.cover ? covers[coverIndex++] : undefined} item={item} open={() => open(item, siblings, i)}/>)}
     {busy && <p role="status">正在读取图文…</p>}{error && <button onClick={() => void load()}>重试图文</button>}{page && !page.items.length && <p>暂无图文</p>}
     {page?.next && <button disabled={busy} onClick={() => void load(page.next || undefined)}>更多图文</button>}
   </BrowseFrame>;
@@ -28,12 +32,17 @@ export function ArticleList({ plugin, onBack, open, parent, title }: { plugin: I
 function ArticleCard({ cover, item, open }: { cover?: string; item: ArticleItem; open: () => void }) {
   return <button className="hpp-article-card" onClick={open}>{cover && <img src={cover} alt="" loading="lazy"/>}<div><h2>{item.title}</h2><p>{item.summary}</p>{item.author && <small>{item.author.name}</small>}</div></button>;
 }
-export default function ArticlePage({ plugin, articleId, onBack, openMedia, active }: {
+export default function ArticlePage({ plugin, articleId, onBack, openMedia, active, siblings, siblingIndex }: {
   plugin: InstalledPlugin; articleId: string; onBack: () => void; openMedia: (mediaId: string) => void; active: boolean;
+  siblings?: ArticleSibling[]; siblingIndex?: number;
 }) {
   const request = usePluginRequests(), [detail, setDetail] = useState<ArticleDetail | null>(null), [error, setError] = useState("");
   const [play, setPlay] = useState(false);
   useEffect(() => { void request<ArticleDetail>("call", { id: plugin.meta.id, method: "articles.getDetail", args: { id: articleId } }).then(setDetail).catch(e => setError(pluginError(e))); }, []);
+  // 纯图文章（漫画/写真）进阅读器：正文只有图片时按图集读。
+  const tree = useMemo(() => detail?.contentHtml !== undefined ? parseArticleHtml(detail.contentHtml, !!plugin.meta.allowInsecureHttp) : null, [detail?.contentHtml, plugin.meta.allowInsecureHttp]);
+  const imageOnly = !!tree && tree.images.length > 0 && tree.nodes.every(n => typeof n === "string" ? !n.trim() : n.tag === "img");
+  if (detail && imageOnly) return <ComicReader plugin={plugin} detail={detail} tree={tree} siblings={siblings} siblingIndex={siblingIndex} onBack={onBack} />;
   return <BrowseFrame title={detail?.title || "图文详情"} tools={<button onClick={onBack}>返回</button>}><Notice error={error}/>
     {detail && <article className="hpp-article-detail"><p className="hpp-muted">{plugin.meta.name}{detail.author ? ` · ${detail.author.name}` : ""}{detail.publishedAt !== undefined ? ` · ${new Date(detail.publishedAt).toLocaleDateString()}` : ""}</p>
       {detail.contentHtml !== undefined ? <ArticleHtml plugin={plugin} html={detail.contentHtml}/> : <p className="hpp-article-text">{detail.contentText || detail.summary}</p>}
@@ -42,6 +51,102 @@ export default function ArticlePage({ plugin, articleId, onBack, openMedia, acti
       {active && <><MediaInteractions plugin={plugin} detail={detail} kind="article"/><CommentsPanel plugin={plugin} articleId={articleId}/></>}
     </article>}
   </BrowseFrame>;
+}
+
+const READING_MODES: { id: ComicReadingMode; label: string }[] = [
+  { id: "single", label: "单页" },
+  { id: "double", label: "双页" },
+  { id: "scroll", label: "滚动" },
+];
+
+/** 纯图文章（漫画/写真）的阅读器：点屏幕中间唤醒菜单，右上角章节菜单，
+ * 底部上一章/下一章与设置；阅读模式单页/双页/滚动，可切横竖屏。 */
+function ComicReader({ plugin, detail, tree, siblings, siblingIndex, onBack }: {
+  plugin: InstalledPlugin; detail: ArticleDetail; tree: { nodes: RichNode[]; images: string[] };
+  siblings?: ArticleSibling[]; siblingIndex?: number; onBack: () => void;
+}) {
+  const app = useStore();
+  const mode = app.comicReadingMode;
+  const urls = useAssetUrls(plugin.meta.id, tree.images);
+  const total = tree.images.length;
+  const perPage = mode === "double" ? 2 : 1;
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState(0);
+  const [menu, setMenu] = useState(true);
+  const [chapters, setChapters] = useState(false);
+  const [settings, setSettings] = useState(false);
+  const [landscape, setLandscape] = useState<boolean | null>(null);
+  const [orientError, setOrientError] = useState("");
+  const hasChapters = !!siblings?.length && siblingIndex !== undefined;
+  const goChapter = useCallback((i: number) => {
+    if (!siblings || i < 0 || i >= siblings.length) return;
+    app.replace({ kind: "article", pluginId: plugin.meta.id, articleId: siblings[i].id, siblings, siblingIndex: i });
+  }, [app, plugin.meta.id, siblings]);
+  const scrollToImage = useCallback((i: number) => {
+    const stage = stageRef.current; if (!stage) return;
+    const target = Math.max(0, Math.min(total - 1, i));
+    if (mode === "scroll") {
+      const img = stage.querySelectorAll("img")[target];
+      if (img) img.scrollIntoView({ block: "start" });
+      return;
+    }
+    stage.scrollTo({ left: Math.floor(target / perPage) * stage.clientWidth, behavior: "smooth" });
+  }, [mode, perPage, total]);
+  // 切模式后回到当前图（双页按所在页对齐）。
+  useEffect(() => { scrollToImage(pos); }, [mode]);
+  const onStageScroll = () => {
+    const stage = stageRef.current; if (!stage) return;
+    if (mode === "scroll") {
+      const imgs = stage.querySelectorAll("img");
+      let cur = 0;
+      imgs.forEach((img, i) => { if ((img as HTMLElement).offsetTop <= stage.scrollTop + 80) cur = i; });
+      setPos(cur);
+      return;
+    }
+    setPos(Math.min(total - 1, Math.round(stage.scrollLeft / Math.max(1, stage.clientWidth)) * perPage));
+  };
+  const onStageClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const stage = stageRef.current; if (!stage) return;
+    const r = stage.getBoundingClientRect();
+    if (e.clientY < r.top + r.height / 3 || e.clientY > r.top + r.height * 2 / 3) return;
+    setMenu(v => { if (v) { setChapters(false); setSettings(false); } return !v; });
+  };
+  const setOrientation = (next: boolean) => {
+    setOrientError("");
+    void setMobileOrientation(next).then(() => setLandscape(next)).catch(() => setOrientError("无法切换屏幕方向，请重试"));
+  };
+  const pages = mode === "scroll" ? [] : Array.from({ length: Math.ceil(total / perPage) }, (_, p) => urls.slice(p * perPage, p * perPage + perPage));
+  return <div className="hpp-reader">
+    <div ref={stageRef} className={mode === "scroll" ? "hpp-reader-stage hpp-reader-stage-v" : "hpp-reader-stage hpp-reader-stage-h"} onScroll={onStageScroll} onClick={onStageClick}>
+      {mode === "scroll"
+        ? <div className="hpp-reader-scroll">{urls.map((u, i) => u ? <img key={i} src={u} alt="" loading="lazy" /> : null)}</div>
+        : pages.map((group, p) => <div key={p} className="hpp-reader-page">{group.map((u, j) => u ? <img key={j} src={u} alt="" loading={p === 0 ? "eager" : "lazy"} className={perPage === 2 ? "half" : undefined} /> : null)}</div>)}
+    </div>
+    {menu && <>
+      <div className="hpp-reader-bar hpp-reader-top">
+        <button aria-label="返回" onClick={onBack}><IBack size={20} /></button>
+        <strong>{detail.title}</strong>
+        {hasChapters && <button aria-label="章节" onClick={() => { setSettings(false); setChapters(v => !v); }}><IList size={20} /><span>章节</span></button>}
+      </div>
+      {chapters && siblings && <div className="hpp-reader-chapters">
+        <div className="hpp-reader-panel-head"><h2>章节</h2><button onClick={() => setChapters(false)}>关闭</button></div>
+        {siblings.map((s, i) => <button key={s.id} aria-current={i === siblingIndex} onClick={() => goChapter(i)}><span>{i + 1}</span>{s.title}</button>)}
+      </div>}
+      <div className="hpp-reader-bar hpp-reader-bottom">
+        {hasChapters && <button aria-label="上一章" disabled={siblingIndex === 0} onClick={() => goChapter((siblingIndex ?? 0) - 1)}><INext size={20} className="rotate-180" /></button>}
+        <span className="hpp-reader-pos">{pos + 1}/{total}</span>
+        <input type="range" aria-label="跳转到指定页" min={0} max={total - 1} value={pos} onChange={e => scrollToImage(Number(e.target.value))} />
+        {hasChapters && <button aria-label="下一章" disabled={siblingIndex === (siblings?.length ?? 1) - 1} onClick={() => goChapter((siblingIndex ?? 0) + 1)}><INext size={20} /></button>}
+        <button aria-label="浏览设置" onClick={() => { setChapters(false); setSettings(v => !v); }}><ISettings size={20} /></button>
+      </div>
+      {settings && <div className="hpp-reader-settings">
+        <div className="hpp-reader-panel-head"><h2>浏览设置</h2><button onClick={() => setSettings(false)}>完成</button></div>
+        <div className="hpp-reader-row"><span>阅读模式</span><span className="hpp-reader-seg">{READING_MODES.map(m => <button key={m.id} aria-pressed={mode === m.id} onClick={() => app.setComicReadingMode(m.id)}>{m.label}</button>)}</span></div>
+        <div className="hpp-reader-row"><span>屏幕方向</span><span className="hpp-reader-seg"><button aria-pressed={landscape === false} onClick={() => setOrientation(false)}>竖屏</button><button aria-pressed={landscape === true} onClick={() => setOrientation(true)}>横屏</button></span></div>
+        {orientError && <p className="hpp-reader-error">{orientError}</p>}
+      </div>}
+    </>}
+  </div>;
 }
 
 type RichNode = string | { tag: string; children: RichNode[]; href?: string; image?: number; alt?: string };

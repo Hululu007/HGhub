@@ -118,6 +118,12 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   };
   const saveRef = useRef(save); saveRef.current = save;
   useEffect(() => { if (detail) storeMetadata(plugin, 'media.getDetail', { id: mediaId }, detail); }, [detail]);
+  // 图文条目不走视频详情：详情一到（缓存或新取）就改去图文详情页。
+  // 兜底：卡片点按已直接进图文，这里只接搜索/信息流/片库等其他入口。
+  // 只在当前页是栈顶时换页，避免详情迟到时误换掉上面已打开的页。
+  useEffect(() => {
+    if (active && detail?.kind === "article") app.replace({ kind: "article", pluginId: plugin.meta.id, articleId: mediaId });
+  }, [active, detail?.kind, app, plugin.meta.id, mediaId]);
   useEffect(() => {
     if (!needsDetail) return;
     let live = true;

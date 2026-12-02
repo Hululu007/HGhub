@@ -80,6 +80,13 @@ pub fn vod_to_item(vod: &Value) -> Option<Value> {
     if let Some(n) = vod.get("vod_episode_count").and_then(Value::as_u64) {
         item.insert("episodeCount".into(), json!(n));
     }
+    // 蜘蛛可在条目上标 kind="article"：这类条目是图文内容，点按进图文详情
+    // 不走视频详情。只透传已知的 kind 值，其他值忽略。
+    if let Some(kind) = non_empty_str(vod, "kind") {
+        if kind == "article" {
+            item.insert("kind".into(), json!("article"));
+        }
+    }
     Some(Value::Object(item))
 }
 
@@ -245,7 +252,16 @@ pub fn categories(v: &Value) -> Result<Value> {
         let Some(label) = non_empty_str(c, "type_name") else {
             continue;
         };
-        out.push(json!({"id": id, "label": label}));
+        // 蜘蛛可在 class 条目上标 kind="article"：这类分类不走 catalog.list，
+        // 分类页点按进图文列表（articles.list，parent=分类 id）。没标 kind
+        // 的分类保持原样（视频链）。只透传已知的 kind 值，其他值忽略。
+        let mut item = json!({"id": id, "label": label});
+        if let Some(kind) = non_empty_str(c, "kind") {
+            if kind == "article" {
+                item["kind"] = json!("article");
+            }
+        }
+        out.push(item);
     }
     Ok(Value::Array(out))
 }
@@ -607,6 +623,30 @@ mod tests {
         let out = categories(&v).unwrap();
         assert_eq!(out.as_array().unwrap().len(), 1);
         assert_eq!(out[0]["id"], json!("movie"));
+        assert!(out[0].get("kind").is_none());
+    }
+
+    #[test]
+    fn categories_map_passes_article_kind() {
+        let v = json!({"class": [
+            {"type_id": "1|202", "type_name": "玄幻奇幻", "kind": "article"},
+            {"type_id": "movie", "type_name": "电影", "kind": "bogus"},
+        ]});
+        let out = categories(&v).unwrap();
+        assert_eq!(out[0]["kind"], json!("article"));
+        assert!(out[1].get("kind").is_none());
+    }
+
+    #[test]
+    fn vod_to_item_passes_article_kind() {
+        let mut v = vod();
+        v["kind"] = json!("article");
+        assert_eq!(vod_to_item(&v).unwrap()["kind"], json!("article"));
+        // 详情条目同样透传（详情页据此改走图文）。
+        assert_eq!(detail(&json!({"list": [v]})).unwrap()["kind"], json!("article"));
+        let mut v = vod();
+        v["kind"] = json!("bogus");
+        assert!(vod_to_item(&v).unwrap().get("kind").is_none());
     }
 
     #[test]

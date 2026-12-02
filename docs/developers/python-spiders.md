@@ -91,6 +91,12 @@ class Spider(BaseSpider):
   `vod_area` / `vod_lang` / `vod_class`（进标签）、`vod_content`（简介）。
 - **首页分类**（`homeContent`）：`{"class": [{"type_id": "movie", "type_name": "电影"}]}`，
   `class` 决定分类页的分类；`list` 有内容时也会在首页显示为一个分区。
+  图文分类（文章/漫画/小说）在 `class` 条目上再标 `"kind": "article"`，
+  分类页点按它进图文列表（`articles.list`，`parent` 传分类 id），不走视频链；
+  没标 `kind` 的分类走视频链。一个源可以混放视频分类和图文分类。
+  图文条目（漫画/写真/小说的书）在 `vod` 上再标 `"kind": "article"`，
+  点封面直接进图文详情，不走视频详情；`detailContent` 的 `vod` 也标上，
+  视频详情页收到后会改去图文详情。没标 `kind` 的条目走视频链。
 - **详情**（`detailContent`）：`{"list": [vod]}`，`vod` 里加
   `vod_play_from`（多线路以 `$$$` 分隔，如 `"线路A$$$线路B"`）与
   `vod_play_url`（分集以 `#` 分隔，每集 `标题$地址`，如
@@ -105,6 +111,10 @@ class Spider(BaseSpider):
   `vod_content`（无则 `vod_remarks`）作简介；`vod_area` / `vod_lang` / `vod_class` 进标签。
   `parent` 为空时列顶层（书单/文章），非空时列该条目的子列表；子列表条目
   （小说的书）带 `has_children: true`，点开是章节列表而不是正文。
+  标了 `"kind": "article"` 的分类点进来时，`parent` 传的是分类 id
+  （即 `homeContent` 里该分类的 `type_id`），`articleList` 要按分类 id 列书单，
+  不要把它当成书 id 去取章节；书 id 与分类 id 的区分由蜘蛛自己定
+  （如分类 id 含 `|` 而书 id 是纯数字）。
 - **小说三级**（书 → 目录 → 正文）：一级列书单；二级 `articleList(pg, parent=书id)`
   列章节，每章 `vod_id` 用 `"书id@@章id@@章名"` 的拼法（与 `playerContent` 的章节
   入参一致），章节多时蜘蛛侧按页切（建议每页 100 章），并缓存整书目录避免翻页
@@ -126,7 +136,8 @@ class Spider(BaseSpider):
 `searchContent` 的 `quick` 恒为 `True`；`playerContent` 的 `vipFlags` 恒为空列表。
 `articleList` 的 `pg` 恒为字符串（页码，缺省 `"1"`），`parent` 只在列子列表时才传
 （宿主只在 `parent` 非空时传第二个参数，老写法 `articleList(pg)` 不受影响）；
-`articleDetail` 的 `ids` 恒为列表。
+`parent` 可能是条目 id（列章节/子列表），也可能是分类 id（图文分类点进来列书单），
+蜘蛛按自己的 id 形状区分；`articleDetail` 的 `ids` 恒为列表。
 `homeContent` 可能在同一次初始化里被调多次（分类与首页各取一次），必须幂等。
 
 ## 取数、代理与解析

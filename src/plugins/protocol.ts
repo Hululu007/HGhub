@@ -33,6 +33,8 @@ export interface MediaItem {
   score?: number; year?: number; status?: "ongoing" | "finished" | "upcoming"; episodeCount?: number; totalEpisodes?: number;
   durationSec?: number; stats?: Partial<Record<"plays" | "hot" | "likes" | "favorites" | "comments", number>>;
   author?: Author; publishedAt?: number; updatedAt?: number; badge?: string; entryEpisodeId?: string;
+  /** 蜘蛛标 kind="article" 的条目是图文内容：点按进图文详情，不走视频详情。 */
+  kind?: "article";
 }
 export interface Episode { id: string; index: number; season?: number; episodeNumber?: number; label?: string; title?: string; durationSec?: number; airDate?: number; thumbnail?: ImageRef; locked?: boolean; lockReason?: string }
 export interface Playlist { id: string; label?: string; kind?: "main" | "dub" | "extra" | "other"; episodes: Episode[]; next?: string | null }
@@ -59,7 +61,7 @@ export interface PlaybackParams { mediaId: string; episodeId: string; playlistId
 type Method<P, R> = (params: P, ctx: CallContext) => R | Promise<R>;
 export interface FilterOption { id: string; label: string }
 export interface Filter { id: string; label: string; options: FilterOption[]; multiple?: boolean }
-export interface Category { id: string; label: string; children?: Category[]; filters?: Filter[]; sorts?: FilterOption[] }
+export interface Category { id: string; label: string; children?: Category[]; filters?: Filter[]; sorts?: FilterOption[]; kind?: "article" }
 export interface Section { id: string; title?: string; layout: "banner" | "row" | "grid" | "list"; imageAspect?: "portrait" | "landscape"; items: MediaItem[]; more?: boolean }
 export interface Endpoint { id: string; label?: string; url: string }
 export interface FormField { key: string; type: "text" | "password" | "email" | "number" | "otp" | "select" | "hidden" | "captcha"; label?: string; placeholder?: string; required?: boolean; value?: string; options?: { value: string; label: string }[]; image?: ImageRef }
@@ -68,6 +70,8 @@ export interface UserProfile { id: string; name: string; avatar?: ImageRef; desc
 export interface AuthMethod { id: string; label: string; form?: Form }
 export type AuthResult = { status: "ok"; user: UserProfile } | { status: "next"; form: Form };
 export interface ArticleItem { id: string; title: string; summary?: string; cover?: ImageRef; tags?: string[]; author?: Author; stats?: Partial<Record<"likes" | "comments" | "favorites" | "hot", number>>; publishedAt?: number; mediaId?: string; hasChildren?: boolean }
+/** 图文阅读器里“章节”的同级条目：点开文章时由列表方传入，供上一章/下一章与章节菜单用。 */
+export interface ArticleSibling { id: string; title: string }
 export interface ArticleDetail extends ArticleItem { contentHtml?: string; contentText?: string; streams?: Stream[]; interaction?: { liked?: boolean; favorited?: boolean } }
 export type CommentTarget = { kind: "media"; mediaId: string; episodeId?: string } | { kind: "article"; articleId: string } | { kind: "replies"; commentId: string };
 export interface Comment { id: string; author: { id?: string; name: string; avatar?: ImageRef }; text: string; createdAt?: number; likes?: number; liked?: boolean; replyCount?: number; replies?: Comment[]; pinned?: boolean; region?: string }

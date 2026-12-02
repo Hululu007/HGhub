@@ -4,13 +4,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { useHost } from "./HostContext";
 import { pluginError, type InstalledPlugin } from "./client";
 import { usePluginRequests } from "./usePluginRequests";
-import type { Category, Filter, FilterOption, MediaItem, Page, Section } from "./protocol";
-import MediaCards, {MediaRow} from "./MediaCards";
+import type { ArticleItem, ArticleSibling, Category, Filter, FilterOption, MediaItem, Page, Section } from "./protocol";
+import MediaCards, {MediaRow, useAssetUrls} from "./MediaCards";
 import type { OpenSection } from "./SectionPage";
 import { mergeSearch, type SearchHit } from "./searchModel";
 import { PageLoadMore, usePagedPlugin } from "./usePagedPlugin";
 import SearchPosters from "./SearchPosters";
 import { CAT_ICONS, IGrid, IChevR, IBack, ISearch, IClose, ISettings, IFireF, IFilter, ICheck } from "../icons";
+
+// 打开分类页顶部的其他内容入口。kind="articles" 时 arg 是 articles.list 的
+// parent（分类 id 或条目 id）、title 是列表标题；kind="article" 时 arg 是
+// articleId。由 App.tsx 映射到对应的 articles / article 页面。
+export type OpenContent = (kind: "live" | "articles" | "article" | "feed" | "recommendations", pluginId: string, arg?: string, title?: string, siblings?: ArticleSibling[], siblingIndex?: number) => void;
 
 // Cache fulfilled metadata only. A view owns its in-flight request and may cancel it.
 const categoryTrees = new Map<string, { revision: string; tree: Category[] }>();
@@ -21,6 +26,13 @@ const categoryTrees = new Map<string, { revision: string; tree: Category[] }>();
 const browseProgress = new Map<string, { siteId: string; categoryId: string; scrollTop: number }>();
 
 export type OpenMedia = (pluginId:string,mediaId:string)=>void;
+
+// 点视频卡片：kind="article" 的条目是图文内容，直接进图文详情；其他进视频详情。
+// openContent 缺失时仍走视频详情（详情页收到 kind 后也会改走图文）。
+export function openMediaItem(open: OpenMedia, openContent: OpenContent | undefined, pluginId: string, item: MediaItem, siblings?: ArticleSibling[], siblingIndex?: number) {
+  if (item.kind === "article") { openContent?.("article", pluginId, item.id, undefined, siblings, siblingIndex); return; }
+  open(pluginId, item.id);
+}
 export function BrowseFrame({title,children,tools}:{title:string;children:React.ReactNode;tools?:React.ReactNode}) {
   return <div className="hpp-page"><header className="hpp-header"><div><h1>{title}</h1></div><div className="hpp-header-tools">{tools}</div></header><div className="hpp-scroll"><div className="hpp-content">{children}</div></div></div>;
 }
@@ -72,7 +84,7 @@ function categoryGroupOf(p: InstalledPlugin): CategoryGroupKey {
   if (p.meta.webhome?.localPage) return "html";
   return "plugin";
 }
-export function PluginCategory({open,manage,openContent}:{open:OpenMedia;manage:()=>void;openContent?:(kind:"live"|"articles"|"feed"|"recommendations",pluginId:string)=>void}) {
+export function PluginCategory({open,manage,openContent}:{open:OpenMedia;manage:()=>void;openContent?:OpenContent}) {
   const {sources,plugins}=useHost(),available=sources.filter(p=>p.meta.runtime!=="cat"&&["catalog.getCategories","home.getSections","live.resolve","articles.list","feed.list"].some(m=>p.methods.includes(m))),[selected,setSelected]=useState("");
   // 不可用但不应静默消失的内容源：失败/停用/不兼容，带状态列进分组里。
   // 纯 WebHome 页源（只有 homePage）本来就不进分类，不列；待加载（unloaded）无错可报，也不列。
@@ -84,7 +96,7 @@ export function PluginCategory({open,manage,openContent}:{open:OpenMedia;manage:
   const currentSelectable=!!current && available.some(a=>a.meta.id===current.meta.id);
   return <div className={"hpp-page hpp-category-page refined-page"+(isMobile?" refined-mobile":"")}><header className="shrink-0 px-4 pb-2" style={{paddingTop:"calc(var(--sat,0px) + 14px)"}}><h1 className="text-[24px] font-bold text-on leading-none">分类</h1></header><CategorySourceTree groups={groups} selectedId={current?.meta.id} select={setSelected}/><div className="hpp-scroll"><div className="hpp-content">
     {current && currentSelectable && openContent && <nav className="hpp-content-entries" aria-label="其他内容">{([['recommendations','home.getSections','推荐分区'],['live','live.resolve','直播'],['articles','articles.list','图文'],['feed','feed.list','信息流']] as const).filter(([,method])=>current.methods.includes(method)).map(([kind,,label])=><button key={kind} aria-label={label+" · "+current.meta.name} onClick={()=>openContent(kind,current.meta.id)}><span className="category-entry-icon"><IGrid size={18}/></span><span><strong>{label}</strong><small>{current.meta.name}</small></span><IChevR size={16}/></button>)}</nav>}
-    {current?.methods.includes("catalog.getCategories")?<CategoryOverview key={current.meta.id+current.revision} plugin={current} open={open}/>:current&&!currentSelectable?<SourceStatusPanel plugin={current} manage={manage}/>:!current?<EmptySources manage={manage}/>:<p className="hpp-muted">选择上方内容入口开始浏览。</p>}
+    {current?.methods.includes("catalog.getCategories")?<CategoryOverview key={current.meta.id+current.revision} plugin={current} open={open} openContent={openContent}/>:current&&!currentSelectable?<SourceStatusPanel plugin={current} manage={manage}/>:!current?<EmptySources manage={manage}/>:<p className="hpp-muted">选择上方内容入口开始浏览。</p>}
   </div></div></div>;
 }
 function SourceStatusPanel({plugin,manage}:{plugin:InstalledPlugin;manage:()=>void}) {
@@ -137,7 +149,7 @@ function CategorySourceTree({groups,selectedId,select}:{groups:{title:string;ite
     </div>}
   </div>;
 }
-export function CategoryOverview({plugin,open}:{plugin:InstalledPlugin;open:OpenMedia}) {
+export function CategoryOverview({plugin,open,openContent}:{plugin:InstalledPlugin;open:OpenMedia;openContent?:OpenContent}) {
   const request=usePluginRequests(),[tree,setTree]=useState<Category[]>([]),[selected,setSelected]=useState<Category|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(true),[attempt,setAttempt]=useState(0),[sitesOpen,setSitesOpen]=useState(false);
   // 最后选的站：返回列表时 selected 已清，√ 靠这个 id 留在站名前面。
   const [pickedId,setPickedId]=useState("");
@@ -160,7 +172,7 @@ export function CategoryOverview({plugin,open}:{plugin:InstalledPlugin;open:Open
   // 手机端左侧目录是隐藏的，所以在内容区放一份资源列表；桌面端用左侧目录。
   // 站节点以 children 字段在不在区分（浅层列表里 children 是空数组）。
   const hasParents=tree.some(c=>Array.isArray(c.children));
-  const pickEntry=(c:Category)=>{const url=categoryUrl(c);if(url){openCategoryUrl(url);return;}const kids=c.children??[];if(kids.length===1){const childUrl=categoryUrl(kids[0]);if(childUrl){openCategoryUrl(childUrl);return;}}savedListScroll.current=listScrollBox()?.scrollTop ?? null;setPickedId(c.id);setSelected(c);};
+  const pickEntry=(c:Category)=>{const url=categoryUrl(c);if(url){openCategoryUrl(url);return;}if(c.kind==="article"){openContent?.("articles",plugin.meta.id,c.id,c.label);return;}const kids=c.children??[];if(kids.length===1){const childUrl=categoryUrl(kids[0]);if(childUrl){openCategoryUrl(childUrl);return;}}savedListScroll.current=listScrollBox()?.scrollTop ?? null;setPickedId(c.id);setSelected(c);};
   // 进入资源分类页后，右滑返回资源列表。只在已选资源时启用；不限从左边缘
   // 起手（分类详情里没有横向滚动的内容，不会误触）；横向占主导就触发，
   // 不要求竖向几乎不动——拇指右滑常带一点下弧。
@@ -198,20 +210,38 @@ export function CategoryOverview({plugin,open}:{plugin:InstalledPlugin;open:Open
   // 桌面目录“全部概览”都走 setSelected(null)，这里一次全接住）。
   // 用 layout effect 在绘制前恢复，不闪一下顶部。
   useLayoutEffect(()=>{if(selected!==null||savedListScroll.current===null)return;const el=listScrollBox();if(el)el.scrollTop=savedListScroll.current;savedListScroll.current=null;},[selected]);
-  const content=selected?<><button className="hpp-back" onClick={()=>setSelected(null)}><IBack size={17}/>全部分类</button><h2>{selected.label}</h2><CategorySource key={selected.id} plugin={plugin} open={open} initialCategory={selected.id} siteKey={Array.isArray(selected.children)?selected.id:undefined}/></>:<><Notice error={error}/>{error&&<button onClick={()=>setAttempt(v=>v+1)}>重试分类</button>}{busy?<div className="hpp-skeleton" aria-label="正在加载分类"/>:hasParents?<>{isMobile?<div className="hpp-category-sites" aria-label="选择资源"><button className="hpp-category-sites-toggle" aria-expanded={sitesOpen} onClick={()=>setSitesOpen(v=>!v)}><span><strong>选择资源</strong><small>{tree.length} 个资源</small></span><IChevR size={14}/></button>{sitesOpen&&tree.map(site=><button key={site.id} onClick={()=>pickEntry(site)}>{pickedId===site.id&&<ICheck size={16} className="hpp-site-check"/>}<span><strong>{site.label}</strong><small>{site.children?.map(child=>child.label).join(" · ")}</small></span><IChevR size={14}/></button>)}</div>:<p className="hpp-muted">从左侧分类目录选择一个资源，查看它的分类。</p>}</>:tree.map(category=><CategoryPreview key={category.id} plugin={plugin} category={category} open={open} all={()=>pickEntry(category)}/>)}{!busy&&!error&&!tree.length&&<div className="hpp-empty"><IGrid size={36}/><h2>这里还没有分类</h2><p>片源暂未提供分类内容。</p></div>}{!!tree.length&&<p className="hpp-end-note">— 已展示全部分类 —</p>}</>;
+  const content=selected?<><button className="hpp-back" onClick={()=>setSelected(null)}><IBack size={17}/>全部分类</button><h2>{selected.label}</h2><CategorySource key={selected.id} plugin={plugin} open={open} openContent={openContent} initialCategory={selected.id} siteKey={Array.isArray(selected.children)?selected.id:undefined}/></>:<><Notice error={error}/>{error&&<button onClick={()=>setAttempt(v=>v+1)}>重试分类</button>}{busy?<div className="hpp-skeleton" aria-label="正在加载分类"/>:hasParents?<>{isMobile?<div className="hpp-category-sites" aria-label="选择资源"><button className="hpp-category-sites-toggle" aria-expanded={sitesOpen} onClick={()=>setSitesOpen(v=>!v)}><span><strong>选择资源</strong><small>{tree.length} 个资源</small></span><IChevR size={14}/></button>{sitesOpen&&tree.map(site=><button key={site.id} onClick={()=>pickEntry(site)}>{pickedId===site.id&&<ICheck size={16} className="hpp-site-check"/>}<span><strong>{site.label}</strong><small>{site.children?.map(child=>child.label).join(" · ")}</small></span><IChevR size={14}/></button>)}</div>:<p className="hpp-muted">从左侧分类目录选择一个资源，查看它的分类。</p>}</>:tree.map(category=><CategoryPreview key={category.id} plugin={plugin} category={category} open={open} all={()=>pickEntry(category)} openContent={openContent}/>)}{!busy&&!error&&!tree.length&&<div className="hpp-empty"><IGrid size={36}/><h2>这里还没有分类</h2><p>片源暂未提供分类内容。</p></div>}{!!tree.length&&<p className="hpp-end-note">— 已展示全部分类 —</p>}</>;
   return <div ref={layoutRef} className="refined-category-layout" style={{touchAction:"pan-x pan-y"}}><aside className="refined-category-directory"><h2>分类目录</h2><nav aria-label="分类目录"><button aria-pressed={!selected} onClick={()=>setSelected(null)}><IGrid size={18}/>全部概览</button>{tree.map(c=><button key={c.id} aria-pressed={selected?.id===c.id} onClick={()=>pickEntry(c)}><span><strong>{c.label}</strong><small>{c.children?.map(child=>child.label).join(" · ")}</small></span><IChevR size={14}/></button>)}</nav></aside><div className="refined-category-results">{content}</div></div>;
 }
-function CategoryPreview({plugin,category,open,all}:{plugin:InstalledPlugin;category:Category;open:OpenMedia;all:()=>void}) {
+function CategoryPreview({plugin,category,open,all,openContent}:{plugin:InstalledPlugin;category:Category;open:OpenMedia;all:()=>void;openContent?:OpenContent}) {
+  // 图文分类不走视频链：预览与点按都走 articles.list（parent=分类 id）。
+  if (category.kind==="article") return <ArticleCategoryPreview plugin={plugin} category={category} all={all} openContent={openContent}/>;
+  return <VideoCategoryPreview plugin={plugin} category={category} open={open} all={all} openContent={openContent}/>;
+}
+function VideoCategoryPreview({plugin,category,open,all,openContent}:{plugin:InstalledPlugin;category:Category;open:OpenMedia;all:()=>void;openContent?:OpenContent}) {
   const list=usePagedPlugin<MediaItem>({plugin,method:"catalog.list",args:{categoryId:category.children?.[0]?.id||category.id},limit:8});
+  const siblings=(list.page?.items||[]).map(i=>({id:i.id,title:i.title}));
   const Icon=CAT_ICONS[category.label]||IGrid;
   return <section className="hpp-category-preview legacy-category-preview mb-5 a-rise" aria-label={category.label}>
     <button onClick={all} className="legacy-category-heading w-full flex items-center gap-2.5 mb-2.5 text-left pressable group"><span className="w-[36px] h-[36px] rounded-(--r-sm) tonal flex items-center justify-center shrink-0 text-primary"><Icon size={19} strokeWidth={1.9}/></span><span className="flex-1 min-w-0"><span className="block text-[15.5px] font-semibold text-on leading-tight">{category.label}</span><span className="block text-[10.5px] text-mut mt-0.5 truncate">{category.children?.map(c=>c.label).join(" · ")||plugin.meta.name}</span></span><span className="flex items-center gap-0.5 text-[11.5px] text-mut">全部<IChevR size={14}/></span></button>
     <Notice error={list.error}/>{list.error&&<button onClick={list.retry}>重试 {category.label}</button>}
-    {list.busy&&!list.page?<div className="hpp-preview-skeleton">{Array.from({length:6},(_,i)=><span className="hpp-skeleton" key={i}/>)}</div>:<div className="hpp-preview-strip scroll-x flex gap-2.5 snap-x"><MediaRow pluginId={plugin.meta.id} items={list.page?.items||[]} open={item=>open(plugin.meta.id,item.id)}/></div>}
+    {list.busy&&!list.page?<div className="hpp-preview-skeleton">{Array.from({length:6},(_,i)=><span className="hpp-skeleton" key={i}/>)}</div>:<div className="hpp-preview-strip scroll-x flex gap-2.5 snap-x"><MediaRow pluginId={plugin.meta.id} items={list.page?.items||[]} open={item=>openMediaItem(open,openContent,plugin.meta.id,item,siblings,siblings.findIndex(s=>s.id===item.id))}/></div>}
     {!list.busy&&!list.error&&!list.page?.items.length&&<><p className="hpp-muted">暂无内容</p><button onClick={list.retry}>重试 {category.label}</button></>}
   </section>;
 }
-function CategorySource({plugin:p,open,initialCategory,siteKey}:{plugin:InstalledPlugin;open:OpenMedia;initialCategory?:string;siteKey?:string}) {
+function ArticleCategoryPreview({plugin,category,all,openContent}:{plugin:InstalledPlugin;category:Category;all:()=>void;openContent?:OpenContent}) {
+  const list=usePagedPlugin<ArticleItem>({plugin,method:"articles.list",args:{parent:category.id},limit:8});
+  const covers=useAssetUrls(plugin.meta.id,list.page?.items.flatMap(i=>i.cover?[i.cover]:[])||[]);let coverIndex=0;
+  const Icon=CAT_ICONS[category.label]||IGrid;
+  const openItem=(item:ArticleItem)=>{const sibs=list.page?.items.map(i=>({id:i.id,title:i.title}));if(item.hasChildren)openContent?.("articles",plugin.meta.id,item.id,item.title);else openContent?.("article",plugin.meta.id,item.id,undefined,sibs,sibs?.findIndex(i=>i.id===item.id));};
+  return <section className="hpp-category-preview legacy-category-preview mb-5 a-rise" aria-label={category.label}>
+    <button onClick={all} className="legacy-category-heading w-full flex items-center gap-2.5 mb-2.5 text-left pressable group"><span className="w-[36px] h-[36px] rounded-(--r-sm) tonal flex items-center justify-center shrink-0 text-primary"><Icon size={19} strokeWidth={1.9}/></span><span className="flex-1 min-w-0"><span className="block text-[15.5px] font-semibold text-on leading-tight">{category.label}</span><span className="block text-[10.5px] text-mut mt-0.5 truncate">{plugin.meta.name}</span></span><span className="flex items-center gap-0.5 text-[11.5px] text-mut">全部<IChevR size={14}/></span></button>
+    <Notice error={list.error}/>{list.error&&<button onClick={list.retry}>重试 {category.label}</button>}
+    {list.busy&&!list.page?<div className="hpp-preview-skeleton">{Array.from({length:6},(_,i)=><span className="hpp-skeleton" key={i}/>)}</div>:<div className="hpp-preview-strip scroll-x flex gap-2.5 snap-x">{list.page?.items.map(item=>{const cover=item.cover?covers[coverIndex++]:undefined;return <button key={item.id} className="hpp-article-card" onClick={()=>openItem(item)}>{cover&&<img src={cover} alt="" loading="lazy"/>}<div><h2>{item.title}</h2><p>{item.summary}</p>{item.author&&<small>{item.author.name}</small>}</div></button>;})}</div>}
+    {!list.busy&&!list.error&&!list.page?.items.length&&<><p className="hpp-muted">暂无内容</p><button onClick={list.retry}>重试 {category.label}</button></>}
+  </section>;
+}
+function CategorySource({plugin:p,open,openContent,initialCategory,siteKey}:{plugin:InstalledPlugin;open:OpenMedia;openContent?:OpenContent;initialCategory?:string;siteKey?:string}) {
   const metadata=usePluginRequests(),[tree,setTree]=useState<Category[]>([]),[category,setCategory]=useState(""),[error,setError]=useState(""),[filters,setFilters]=useState<Filter[]>([]),[sorts,setSorts]=useState<FilterOption[]>([]),[values,setValues]=useState<Record<string,string[]>>({}),[sort,setSort]=useState("");
   // 浏览进度：记最后看的分类与滚动位置（只写 Map，不触发重渲染）。
   const treeRef=useRef<HTMLDivElement|null>(null);
@@ -219,6 +249,7 @@ function CategorySource({plugin:p,open,initialCategory,siteKey}:{plugin:Installe
   const scrollRestored=useRef(false);
   useEffect(()=>{categoryRef.current=category;},[category]);
   const list=usePagedPlugin<MediaItem>({plugin:p,method:"catalog.list",args:{categoryId:category,filters:values,sort:sort||undefined},enabled:!!category});
+  const siblings=(list.page?.items||[]).map(i=>({id:i.id,title:i.title}));
   // 恢复进行中：目标位置。恢复期间的程序化滚动不记进进度（首屏不够
   // 长会被钳住，记了就把目标越记越小）；用户手动滚动则停掉恢复。
   const restoringRef=useRef(false);
@@ -316,7 +347,7 @@ function CategorySource({plugin:p,open,initialCategory,siteKey}:{plugin:Installe
   // 详情里的分类树只展示当前站的子分类，不把所有站的分类一次全铺出来。
   const scope=tree.find(c=>c.id===initialCategory)??tree.find(c=>c.children?.some(ch=>ch.id===initialCategory));
   const shown=scope?.children?.length?scope.children:tree;
-  return <><div className="hpp-category-tree" ref={treeRef}>{shown.map(c=><div key={c.id}><button aria-pressed={category===c.id} className={category===c.id?"selected":""} onClick={()=>pickCategory(c)}>{c.label}</button>{c.children?.map(child=><button key={child.id} aria-pressed={category===child.id} className={category===child.id?"selected":""} onClick={()=>pickCategory(child)}>{child.label}</button>)}</div>)}</div><FilterControls filters={filters} values={values} change={setValues}/>{!!sorts.length&&<label>排序 <select aria-label="分类排序" value={sort} onChange={e=>setSort(e.target.value)}><option value="">默认</option>{sorts.map(s=><option value={s.id} key={s.id}>{s.label}</option>)}</select></label>}<Notice error={error||list.error||list.warning}/>{list.error&&<button onClick={list.retry}>重试分类</button>}{list.busy&&!list.page?<div className="hpp-skeleton"/>:<MediaCards pluginId={p.meta.id} items={list.page?.items||[]} open={i=>open(p.meta.id,i.id)}/>}{category&&!list.busy&&!list.error&&!list.page?.items.length&&<><p className="hpp-muted">暂无内容</p><button onClick={list.retry}>重试分类</button></>}<PageLoadMore next={list.page?.next} busy={list.busy} error={list.error} more={list.more}/></>;
+  return <><div className="hpp-category-tree" ref={treeRef}>{shown.map(c=><div key={c.id}><button aria-pressed={category===c.id} className={category===c.id?"selected":""} onClick={()=>pickCategory(c)}>{c.label}</button>{c.children?.map(child=><button key={child.id} aria-pressed={category===child.id} className={category===child.id?"selected":""} onClick={()=>pickCategory(child)}>{child.label}</button>)}</div>)}</div><FilterControls filters={filters} values={values} change={setValues}/>{!!sorts.length&&<label>排序 <select aria-label="分类排序" value={sort} onChange={e=>setSort(e.target.value)}><option value="">默认</option>{sorts.map(s=><option value={s.id} key={s.id}>{s.label}</option>)}</select></label>}<Notice error={error||list.error||list.warning}/>{list.error&&<button onClick={list.retry}>重试分类</button>}{list.busy&&!list.page?<div className="hpp-skeleton"/>:<MediaCards pluginId={p.meta.id} items={list.page?.items||[]} open={i=>openMediaItem(open,openContent,p.meta.id,i,siblings,siblings.findIndex(s=>s.id===i.id))}/>}{category&&!list.busy&&!list.error&&!list.page?.items.length&&<><p className="hpp-muted">暂无内容</p><button onClick={list.retry}>重试分类</button></>}<PageLoadMore next={list.page?.next} busy={list.busy} error={list.error} more={list.more}/></>;
 }
 export function PluginSearch({open,manage}:{open:OpenMedia;manage:()=>void}) {
   const {sources,prefs}=useHost(),request=usePluginRequests(),metadata=usePluginRequests(),suggestRequest=usePluginRequests(),[query,setQuery]=useState(""),[submitted,setSubmitted]=useState(""),[pages,setPages]=useState<Record<string,Page<MediaItem>>>({}),[errors,setErrors]=useState<Record<string,string>>({}),[busy,setBusy]=useState<Record<string,boolean>>({}),[tab,setTab]=useState("all"),[choice,setChoice]=useState<SearchHit[]|null>(null),[suggest,setSuggest]=useState<string[]>([]),[trending,setTrending]=useState<Record<string,string[]>>({}),[filters,setFilters]=useState<Filter[]>([]),[values,setValues]=useState<Record<string,string[]>>({}),epoch=useRef(0);
