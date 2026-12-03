@@ -46,6 +46,9 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   const [needsDetail, setNeedsDetail] = useState(!entryEpisodeId || !homePreview);
   const [episodePage, setEpisodePage] = useState(0);
   const playbackRequested = homePreview || fullPlayback;
+  const isArticle = detail?.kind === "article" || entryItem?.kind === "article";
+  // 首页点“浏览”进图文：push 保留首页在栈底，返回键能回首页。
+  const openArticle = () => { app.push({ kind: "article", pluginId: plugin.meta.id, articleId: mediaId }); };
   const leavePlayback = () => {
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     if (isMobile) void setMobileOrientation(false).catch(() => {});
@@ -59,10 +62,14 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     leaveRef.current(); return true;
   }); }, [fullPlayback, active]);
   const openDetail = () => { setNeedsDetail(true); setDetailOpen(true); };
+  // 图文条目不进视频详情抽屉：首页预览里的详情/展开/观看完整作品
+  // 都直接进图文页（push，返回键回首页）。
+  const openDetailForItem = () => { if (detail?.kind === "article" || entryItem?.kind === "article") { openArticle(); return; } openDetail(); };
   /* 首页左滑进详情页：从第一集开始播（不是断点续播那集）。列表已
      在手上时直接切第一集；还没回来时只进详情页（与点“观看完整作品”
      一样），分集到了用户再点第一集。 */
   const openDetailFromStart = () => {
+    if (detail?.kind === "article" || entryItem?.kind === "article") { openArticle(); return; }
     setNeedsDetail(true); setDetailOpen(true);
     const list = detail?.playlists[0];
     const first = list?.episodes[0];
@@ -123,9 +130,12 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   // 只在当前页是栈顶时换页，避免详情迟到时误换掉上面已打开的页。
   // 信息流预览不取详情（needsDetail=false），entryItem 自带 kind，
   // 必须也认 entryItem，否则预览会先起播再等详情，永远等不到换页。
+  // 首页预览除外：首页只预览封面，不自动进图文（点“浏览”才进）；
+  // 自动换页还会把首页从栈里顶掉，返回键回不去。
   useEffect(() => {
+    if (homePreview) return;
     if (active && (detail?.kind === "article" || entryItem?.kind === "article")) app.replace({ kind: "article", pluginId: plugin.meta.id, articleId: mediaId });
-  }, [active, detail?.kind, entryItem?.kind, app, plugin.meta.id, mediaId]);
+  }, [active, homePreview, detail?.kind, entryItem?.kind, app, plugin.meta.id, mediaId]);
   useEffect(() => {
     if (!needsDetail) return;
     let live = true;
@@ -371,7 +381,8 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   };
   const beginPlayback = () => {
     // 图文详情不走视频播放：详情一到就改去图文页，这里只防跳转前的一次点按。
-    if (detail?.kind === "article") return;
+    // 预览不取详情，entryItem 的 kind 也要认。
+    if (detail?.kind === "article" || entryItem?.kind === "article") return;
     setPlayIntent(v=>v+1);
     if (current.current && current.current.playlistId !== (playlist || undefined)) {
       const first = currentList?.episodes.find(ep=>!ep.locked);
@@ -407,7 +418,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   return <div className={`legacy-media-page ${fullPlayback ? "hg-watching" : homePreview ? "hg-discovering" : "hg-detail-entry"}`}>
     {active && !busy && choices?.external && <div className="absolute inset-x-4 top-4 z-50"><ExternalPlayback key={choices.external.url} target={choices.external}/></div>}
     {playbackRequested &&
-    <PluginPlayer {...presentation} playIntent={playIntent} mode={fullPlayback ? "full" : "preview"} onOpenDetail={openDetail} onOpenDetailFromStart={openDetailFromStart} media={canPlay?media:null} preparing={busy && (transitioning.current || !media)} active={active && !detailOpen && !transitioning.current} position={position.current} error={error} onRetry={refresh}
+    <PluginPlayer {...presentation} playIntent={playIntent} mode={fullPlayback ? "full" : "preview"} isArticle={isArticle} onBrowse={openArticle} onOpenDetail={openDetailForItem} onOpenDetailFromStart={openDetailFromStart} media={canPlay?media:null} preparing={busy && (transitioning.current || !media)} active={active && !detailOpen && !transitioning.current} position={position.current} error={error} onRetry={refresh}
       previousPreview={fullPlayback ? previousEpisode ? {title:previousEpisode.label || '上一集',poster} : undefined : presentation.previousPreview}
       nextPreview={fullPlayback ? nextEpisode ? {title:nextEpisode.label || '下一集',poster} : undefined : presentation.nextPreview}
       onPanelChange={panel=>{if(panel==='detail'||panel==='episodes')setNeedsDetail(true);}}

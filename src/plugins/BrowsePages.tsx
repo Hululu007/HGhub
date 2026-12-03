@@ -33,8 +33,8 @@ export function openMediaItem(open: OpenMedia, openContent: OpenContent | undefi
   if (item.kind === "article") { openContent?.("article", pluginId, item.id, undefined, siblings, siblingIndex); return; }
   open(pluginId, item.id);
 }
-export function BrowseFrame({title,children,tools}:{title:string;children:React.ReactNode;tools?:React.ReactNode}) {
-  return <div className="hpp-page"><header className="hpp-header"><div><h1>{title}</h1></div><div className="hpp-header-tools">{tools}</div></header><div className="hpp-scroll"><div className="hpp-content">{children}</div></div></div>;
+export function BrowseFrame({title,children,tools,className}:{title:string;children:React.ReactNode;tools?:React.ReactNode;className?:string}) {
+  return <div className={`hpp-page${className ? ` ${className}` : ""}`}><header className="hpp-header"><div><h1>{title}</h1></div><div className="hpp-header-tools">{tools}</div></header><div className="hpp-scroll"><div className="hpp-content">{children}</div></div></div>;
 }
 export function Notice({error}:{error:string}){return error?<p role="alert" className="hpp-error">{error}</p>:null;}
 export function EmptySources({manage}:{manage:()=>void}) {return <div className="hpp-empty"><h2>从一个插件开始</h2><p>导入你选择的数据源，发现影视、短剧与更多内容。</p><button className="primary" onClick={manage}>管理插件</button></div>;}
@@ -237,7 +237,7 @@ function ArticleCategoryPreview({plugin,category,all,openContent}:{plugin:Instal
   return <section className="hpp-category-preview legacy-category-preview mb-5 a-rise" aria-label={category.label}>
     <button onClick={all} className="legacy-category-heading w-full flex items-center gap-2.5 mb-2.5 text-left pressable group"><span className="w-[36px] h-[36px] rounded-(--r-sm) tonal flex items-center justify-center shrink-0 text-primary"><Icon size={19} strokeWidth={1.9}/></span><span className="flex-1 min-w-0"><span className="block text-[15.5px] font-semibold text-on leading-tight">{category.label}</span><span className="block text-[10.5px] text-mut mt-0.5 truncate">{plugin.meta.name}</span></span><span className="flex items-center gap-0.5 text-[11.5px] text-mut">全部<IChevR size={14}/></span></button>
     <Notice error={list.error}/>{list.error&&<button onClick={list.retry}>重试 {category.label}</button>}
-    {list.busy&&!list.page?<div className="hpp-preview-skeleton">{Array.from({length:6},(_,i)=><span className="hpp-skeleton" key={i}/>)}</div>:<div className="hpp-preview-strip scroll-x flex gap-2.5 snap-x">{list.page?.items.map(item=>{const cover=item.cover?covers[coverIndex++]:undefined;return <button key={item.id} className="hpp-article-card" onClick={()=>openItem(item)}>{cover&&<img src={cover} alt="" loading="lazy"/>}<div><h2>{item.title}</h2><p>{item.summary}</p>{item.author&&<small>{item.author.name}</small>}</div></button>;})}</div>}
+    {list.busy&&!list.page?<div className="hpp-preview-skeleton">{Array.from({length:6},(_,i)=><span className="hpp-skeleton" key={i}/>)}</div>:<div className="hpp-preview-strip scroll-x flex gap-2.5 snap-x">{list.page?.items.map(item=>{const cover=item.cover?covers[coverIndex++]:undefined;return <button key={item.id} className="hpp-article-preview-card" onClick={()=>openItem(item)}>{cover&&<img src={cover} alt="" loading="lazy"/>}<strong>{item.title}</strong>{item.summary&&<p>{item.summary}</p>}</button>;})}</div>}
     {!list.busy&&!list.error&&!list.page?.items.length&&<><p className="hpp-muted">暂无内容</p><button onClick={list.retry}>重试 {category.label}</button></>}
   </section>;
 }

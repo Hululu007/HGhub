@@ -23,7 +23,7 @@ export function ArticleList({ plugin, onBack, open, parent, title }: { plugin: I
     } catch (e) { setError(pluginError(e)); } finally { setBusy(false); }
   };
   useEffect(() => { void load(); }, []);
-  return <BrowseFrame title={title ? `${plugin.meta.name} · ${title}` : `${plugin.meta.name} · 图文`} tools={<button onClick={onBack}>返回</button>}><Notice error={error}/>
+  return <BrowseFrame title={title ? `${plugin.meta.name} · ${title}` : `${plugin.meta.name} · 图文`} className="hpp-article-dark" tools={<button onClick={onBack}>返回</button>}><Notice error={error}/>
     {page?.items.map((item, i) => <ArticleCard key={item.id} cover={item.cover ? covers[coverIndex++] : undefined} item={item} open={() => open(item, siblings, i)}/>)}
     {busy && <p role="status">正在读取图文…</p>}{error && <button onClick={() => void load()}>重试图文</button>}{page && !page.items.length && <p>暂无图文</p>}
     {page?.next && <button disabled={busy} onClick={() => void load(page.next || undefined)}>更多图文</button>}
@@ -39,11 +39,39 @@ export default function ArticlePage({ plugin, articleId, onBack, openMedia, acti
   const request = usePluginRequests(), [detail, setDetail] = useState<ArticleDetail | null>(null), [error, setError] = useState("");
   const [play, setPlay] = useState(false);
   useEffect(() => { void request<ArticleDetail>("call", { id: plugin.meta.id, method: "articles.getDetail", args: { id: articleId } }).then(setDetail).catch(e => setError(pluginError(e))); }, []);
+  // 章节菜单：从列表点进来时同级条目由调用方给；从首页/搜索等入口
+  // 进来时没有同级列表，按需取一遍章节列表补上。章节 id 是
+  // “父id@@章id”三级格式，父 id 就是 @@ 之前那段；没有 @@ 时父 id
+  // 就是条目 id 本身（首页点漫画直接进首话的情况）。
+  const siblingsRequest = usePluginRequests();
+  const [fallbackSiblings, setFallbackSiblings] = useState<ArticleSibling[] | null>(null);
+  const [fallbackIndex, setFallbackIndex] = useState<number | undefined>(undefined);
+  useEffect(() => {
+    if (siblings?.length) return;
+    const parent = articleId.split("@@")[0];
+    if (!parent) return;
+    let live = true;
+    void siblingsRequest<Page<ArticleItem>>("call", { id: plugin.meta.id, method: "articles.list", args: { limit: 100, parent } })
+      .then(page => {
+        if (!live || !page.items.length) return;
+        const list = page.items.map(i => ({ id: i.id, title: i.title }));
+        // 只认章节式列表：条目 id 含 @@，或包含当前条目本身；
+        // 源不支持 parent 时可能回默认列表，那不是章节，不认。
+        if (!list.some(s => s.id.includes("@@")) && !list.some(s => s.id === articleId)) return;
+        setFallbackSiblings(list);
+        const idx = list.findIndex(s => s.id === articleId);
+        setFallbackIndex(idx >= 0 ? idx : 0);
+      })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [articleId, siblings]);
+  const effectiveSiblings = siblings ?? fallbackSiblings ?? undefined;
+  const effectiveIndex = siblingIndex ?? fallbackIndex;
   // 纯图文章（漫画/写真）进阅读器：正文只有图片时按图集读。
   const tree = useMemo(() => detail?.contentHtml !== undefined ? parseArticleHtml(detail.contentHtml, !!plugin.meta.allowInsecureHttp) : null, [detail?.contentHtml, plugin.meta.allowInsecureHttp]);
   const imageOnly = !!tree && tree.images.length > 0 && tree.nodes.every(n => typeof n === "string" ? !n.trim() : n.tag === "img");
-  if (detail && imageOnly) return <ComicReader plugin={plugin} detail={detail} tree={tree} siblings={siblings} siblingIndex={siblingIndex} onBack={onBack} />;
-  return <BrowseFrame title={detail?.title || "图文详情"} tools={<button onClick={onBack}>返回</button>}><Notice error={error}/>
+  if (detail && imageOnly) return <ComicReader plugin={plugin} detail={detail} tree={tree} siblings={effectiveSiblings} siblingIndex={effectiveIndex} onBack={onBack} />;
+  return <BrowseFrame title={detail?.title || "图文详情"} className="hpp-article-dark" tools={<button onClick={onBack}>返回</button>}><Notice error={error}/>
     {detail && <article className="hpp-article-detail"><p className="hpp-muted">{plugin.meta.name}{detail.author ? ` · ${detail.author.name}` : ""}{detail.publishedAt !== undefined ? ` · ${new Date(detail.publishedAt).toLocaleDateString()}` : ""}</p>
       {detail.contentHtml !== undefined ? <ArticleHtml plugin={plugin} html={detail.contentHtml}/> : <p className="hpp-article-text">{detail.contentText || detail.summary}</p>}
       {!!detail.streams?.length && (play ? <ContentPlayer plugin={plugin} action="article.prepare" contentId={articleId} active={active}/> : <button onClick={() => setPlay(true)}>播放文内视频</button>)}

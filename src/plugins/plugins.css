@@ -130,6 +130,15 @@
 .hpp-page button.hpp-article-card{display:flex;gap:20px;width:100%;text-align:left;align-items:center;margin-bottom:16px;padding:20px}
 .hpp-article-card img{width:150px;max-height:120px;object-fit:cover;border-radius:8px}.hpp-article-card h2{font-size:19px}
 .hpp-article-card p{margin-top:9px;line-height:1.7;opacity:.6}.hpp-article-card small{display:block;margin-top:9px;opacity:.5}
+/* 图文页（漫画/写真/文章列表与详情）：全黑底，与阅读器一致；
+   浅色主题下也黑，局部覆盖主题色板。 */
+.hpp-page.hpp-article-dark{background:#000;color:#fff;--p-bg:#000;--p-s1:#161616;--p-s2:#202020;--p-s3:#2a2a2a;--p-s4:#333;--p-on:#fff;--p-mut:#c5c5c5;--p-dim:#8b8b8b;--p-primary:#60cdff;--p-on-primary:#003042;--p-sec:#383838;--p-on-sec:#fff;--p-tint:rgba(96,205,255,.14);--p-hover:rgba(255,255,255,.08)}
+/* 分类图文预览：横向条带里的竖排小卡（封面在上、标题在下）。不用列表页的
+   全宽横排卡——横排卡在条带里会被压成窄条，标题只能一字一行。 */
+.hpp-preview-strip .hpp-article-preview-card{flex:0 0 auto;width:104px;display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:0;background:transparent;text-align:left}
+.hpp-preview-strip .hpp-article-preview-card img{width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:11px}
+.hpp-preview-strip .hpp-article-preview-card strong{font-size:12px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.hpp-preview-strip .hpp-article-preview-card p{font-size:10px;opacity:.45;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden;margin:0}
 .hpp-article-detail{max-width:950px}.hpp-article-text,.hpp-article-html{line-height:1.9;margin:22px 0;overflow-wrap:anywhere}
 .hpp-article-text{white-space:pre-wrap}.hpp-article-html img{max-width:100%;height:auto;border-radius:8px}
 .hpp-article-html p,.hpp-article-html blockquote,.hpp-article-html ul,.hpp-article-html ol,.hpp-article-html pre{margin:14px 0}
