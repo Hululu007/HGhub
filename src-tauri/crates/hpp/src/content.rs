@@ -193,7 +193,12 @@ fn category(v: Value, depth: usize, w: &mut Vec<String>) -> Result<Value> {
     if let Some(v) = o.remove("sorts") {
         o.insert("sorts".into(), rows(v, 100, "sorts", w, |v, _| option(v))?);
     }
-    keep(&mut o, &["id", "label", "children", "filters", "sorts"]);
+    keep(&mut o, &["id", "label", "children", "filters", "sorts", "kind"]);
+    // 蜘蛛标 kind="article" 的分类走图文列表：只透传已知的 kind 值，其他值忽略
+    //（与 python/convert.rs 的透传规则一致，否则前端收不到 kind，分类分流失效）。
+    if o.get("kind").map(|v| v.as_str() != Some("article")).unwrap_or(false) {
+        o.remove("kind");
+    }
     Ok(Value::Object(o))
 }
 fn author(v: Value, http: bool) -> Result<Value> {
@@ -527,6 +532,27 @@ mod tests {
             &mut w
         )
         .is_err());
+    }
+
+    #[test]
+    fn category_keeps_article_kind() {
+        // 图文分流：kind="article" 的分类透传，其他值丢掉（与 convert.rs 透传规则一致）。
+        let mut w = Vec::new();
+        let out = category(
+            json!({"id": "c1", "label": "全部", "kind": "article"}),
+            0,
+            &mut w,
+        )
+        .unwrap();
+        assert_eq!(out["kind"], json!("article"));
+        let mut w = Vec::new();
+        let out = category(
+            json!({"id": "c1", "label": "全部", "kind": "bogus"}),
+            0,
+            &mut w,
+        )
+        .unwrap();
+        assert!(out.get("kind").is_none());
     }
 
     #[test]

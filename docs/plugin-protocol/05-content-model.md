@@ -64,6 +64,7 @@ type MediaType =
 | `updatedAt` | 否 | number | 最近更新时间 |
 | `badge` | 否 | string | 角标短文本，≤ 8 字符（如"原创"） |
 | `entryEpisodeId` | 否 | string | 沉浸式信息流的直接播放入口：给了它，宿主无需先取详情即可解析播放 |
+| `kind` | 否 | `"article"` | 图文内容：点按进图文详情，不走视频详情；仅透传已知值 |
 
 ```ts
 interface Author {

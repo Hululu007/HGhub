@@ -228,7 +228,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     } finally { if (n === sequence.current) { transitioning.current = false; setBusy(false); } }
   };
   useEffect(() => {
-    if (!start || !detail || !active || !canPlay || startedFromSource.current) return;
+    if (!start || !detail || !active || !canPlay || startedFromSource.current || detail.kind === "article") return;
     startedFromSource.current = true;
     let live = true;
     void (async () => {
@@ -252,7 +252,7 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
   }, [start, !!detail, active, canPlay]);
   const autoStarted = useRef(false);
   useEffect(() => {
-    if (!playbackRequested || (!detail && !entryEpisodeId) || start || !active || !canPlay || autoStarted.current) return;
+    if (!playbackRequested || (!detail && !entryEpisodeId) || start || !active || !canPlay || autoStarted.current || detail?.kind === "article") return;
     autoStarted.current = true;
     if (homePreview && entryEpisodeId) { void play({ id: entryEpisodeId, index: 1 }, "play", undefined); return; }
     if (!detail) return;
@@ -368,6 +368,8 @@ export default function PluginMediaDetail({ plugin, mediaId, onBack, manage, act
     void play(ep);
   };
   const beginPlayback = () => {
+    // 图文详情不走视频播放：详情一到就改去图文页，这里只防跳转前的一次点按。
+    if (detail?.kind === "article") return;
     setPlayIntent(v=>v+1);
     if (current.current && current.current.playlistId !== (playlist || undefined)) {
       const first = currentList?.episodes.find(ep=>!ep.locked);

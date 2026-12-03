@@ -347,8 +347,14 @@ pub fn media_item(v: Value, http: bool) -> Result<Value> {
             "updatedAt",
             "badge",
             "entryEpisodeId",
+            "kind",
         ],
     );
+    // 蜘蛛标 kind="article" 的条目是图文内容：只透传已知的 kind 值，其他值忽略
+    //（与 python/convert.rs 的透传规则一致，否则前端收不到 kind，图文分流失效）。
+    if o.get("kind").map(|v| v.as_str() != Some("article")).unwrap_or(false) {
+        o.remove("kind");
+    }
     for k in ["title", "badge", "description"] {
         text(
             &mut o,
@@ -805,6 +811,15 @@ mod tests {
         let id = "p".repeat(600);
         let v = json!({"id": "vid1", "title": "t", "entryEpisodeId": id});
         assert!(media_item(v, false).is_ok());
+    }
+
+    #[test]
+    fn media_item_keeps_article_kind() {
+        // 图文分流：kind="article" 透传，其他值丢掉（与 convert.rs 透传规则一致）。
+        let v = json!({"id": "vid1", "title": "t", "kind": "article"});
+        assert_eq!(media_item(v, false).unwrap()["kind"], json!("article"));
+        let v = json!({"id": "vid1", "title": "t", "kind": "bogus"});
+        assert!(media_item(v, false).unwrap().get("kind").is_none());
     }
 
     #[test]
