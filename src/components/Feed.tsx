@@ -38,6 +38,8 @@ export interface FeedPresentation {
 }
 export interface FeedProps extends FeedPresentation {
   media: PreparedMedia | null; position: number; active?: boolean; preparing?: boolean; error?: string; onRetry?: () => void;
+  /** 主海报地址加载失败时用的现取备用地址（首页复用邻卡海报时才有）。 */
+  posterFallback?: string;
   onPosition: (t: number, duration?: number) => void; onFailure: () => void;
   onPlaying?: () => void; onStopped?: () => void; onEnded?: () => void;
   onBuffer?: (seconds: number) => void; onWaiting?: () => void;
@@ -45,7 +47,7 @@ export interface FeedProps extends FeedPresentation {
 /** Restored from 5f88442 Feed: shared desktop chrome and mobile gestures.
  * Plugin adapters own metadata, sessions and persistence; this component owns presentation. */
 export default function Feed({media, position, active=true, preparing=false, error="", onRetry, onPosition, onFailure, onPlaying, onStopped, onEnded, onBuffer, onWaiting,
- title="", author="", description="", score, poster:posterUrl, episodeLabel="", qualityLabel, episodeCount=0, favorite=false, onFavorite,
+ title="", author="", description="", score, poster:posterUrl, posterFallback, episodeLabel="", qualityLabel, episodeCount=0, favorite=false, onFavorite,
  playIntent=0, seekTo, mode="full", onOpenDetail, onOpenDetailFromStart, isArticle=false, onBrowse, panels={}, social, onPanelChange, onBack, onNext, onPrevious, onNextEpisode, onPreviousEpisode, queueIndex=0, total=1, previousPreview, nextPreview}: FeedProps) {
   const store=useStore(), {muted,setMuted,volume,setVolume,playbackEngine,setPlaybackEngine,mpvHardwareAcceleration,setMpvHardwareAcceleration,pictureMode,setPictureMode}=store;
   const activeRef = useRef(active); activeRef.current = active;
@@ -67,6 +69,8 @@ export default function Feed({media, position, active=true, preparing=false, err
      动画里也一样。nativeFailedKey 记失败那集的 playKey：失败才放行
      内嵌（回落），换集/刷新后新 playKey 自动重新盖住。 */
   const [nativeFailedKey, setNativeFailedKey] = useState("");
+  /* 主海报地址加载失败过的记录：切到备用地址重载，换卡后新地址自动恢复。 */
+  const [failedPoster, setFailedPoster] = useState<string | null>(null);
   const nativeMode = platform === "ios" && !preview && playbackEngine !== "webview";
   const boxRef=useRef<HTMLDivElement>(null), videoRef=useRef<VideoHandle>(null);
   const lastWheel=useRef(0);
@@ -1146,6 +1150,8 @@ export default function Feed({media, position, active=true, preparing=false, err
     pictureMode === "stretch" ? "fill"
     : pictureMode === "fill" || pictureMode === "16:9" || pictureMode === "4:3" ? "cover"
     : (isDesktop || isLandscapeVideo || vpLandscape ? "contain" : "cover");
+  /* 主海报地址若已确认加载失败，切到现取的备用地址；没有备用地址时照常用主地址。 */
+  const posterSrc = posterUrl && posterUrl === failedPoster && posterFallback ? posterFallback : posterUrl;
 
   return (
     <div className="hg-swipe-viewport absolute inset-0 overflow-hidden bg-black">
@@ -1162,7 +1168,7 @@ export default function Feed({media, position, active=true, preparing=false, err
       {/* 氛围背景（全屏时隐藏，避免透出封面底图） */}
       {preview && !fs && (
         <div className="absolute inset-0 scale-110 blur-3xl opacity-25 pointer-events-none">
-          {posterUrl && <img src={posterUrl} alt="" className="w-full h-full object-cover" />}
+          {posterSrc && <img src={posterSrc} alt="" className="w-full h-full object-cover" />}
         </div>
       )}
 
@@ -1442,8 +1448,8 @@ export default function Feed({media, position, active=true, preparing=false, err
                 </div>
               ) : (
                 <div className="absolute inset-0">
-                  {posterUrl && <img src={posterUrl} alt="" className="w-full h-full object-contain"/>}{!error && <div className="absolute inset-0 flex items-center justify-center text-white/60 text-xs">正在准备播放…</div>}
-                  <div className="absolute inset-0" style={{ background: "rgba(0,0,0,.25)" }} />
+                  {posterSrc && <img src={posterSrc} alt="" className="w-full h-full object-contain" onError={() => { if (posterUrl && posterFallback && posterUrl !== posterFallback) setFailedPoster(posterUrl); }}/>}{!error && !isArticle && <div className="absolute inset-0 flex items-center justify-center text-white/60 text-xs">正在准备播放…</div>}
+                  {!isArticle && <div className="absolute inset-0" style={{ background: "rgba(0,0,0,.25)" }} />}
                 </div>
               )}
 

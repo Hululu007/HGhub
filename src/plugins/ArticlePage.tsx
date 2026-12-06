@@ -95,6 +95,7 @@ function ComicReader({ plugin, detail, tree, siblings, siblingIndex, onBack }: {
 }) {
   const app = useStore();
   const mode = app.comicReadingMode;
+  const night = app.comicNightMode;
   const urls = useAssetUrls(plugin.meta.id, tree.images);
   const total = tree.images.length;
   const perPage = mode === "double" ? 2 : 1;
@@ -144,7 +145,7 @@ function ComicReader({ plugin, detail, tree, siblings, siblingIndex, onBack }: {
     void setMobileOrientation(next).then(() => setLandscape(next)).catch(() => setOrientError("无法切换屏幕方向，请重试"));
   };
   const pages = mode === "scroll" ? [] : Array.from({ length: Math.ceil(total / perPage) }, (_, p) => urls.slice(p * perPage, p * perPage + perPage));
-  return <div className="hpp-reader">
+  return <div className={night ? "hpp-reader night" : "hpp-reader"}>
     <div ref={stageRef} className={mode === "scroll" ? "hpp-reader-stage hpp-reader-stage-v" : "hpp-reader-stage hpp-reader-stage-h"} onScroll={onStageScroll} onClick={onStageClick}>
       {mode === "scroll"
         ? <div className="hpp-reader-scroll">{urls.map((u, i) => u ? <img key={i} src={u} alt="" loading="lazy" /> : null)}</div>
@@ -170,6 +171,7 @@ function ComicReader({ plugin, detail, tree, siblings, siblingIndex, onBack }: {
       {settings && <div className="hpp-reader-settings">
         <div className="hpp-reader-panel-head"><h2>浏览设置</h2><button onClick={() => setSettings(false)}>完成</button></div>
         <div className="hpp-reader-row"><span>阅读模式</span><span className="hpp-reader-seg">{READING_MODES.map(m => <button key={m.id} aria-pressed={mode === m.id} onClick={() => app.setComicReadingMode(m.id)}>{m.label}</button>)}</span></div>
+        <div className="hpp-reader-row"><span>夜间模式</span><span className="hpp-reader-seg"><button aria-pressed={night} onClick={() => app.setComicNightMode(true)}>开</button><button aria-pressed={!night} onClick={() => app.setComicNightMode(false)}>关</button></span></div>
         <div className="hpp-reader-row"><span>屏幕方向</span><span className="hpp-reader-seg"><button aria-pressed={landscape === false} onClick={() => setOrientation(false)}>竖屏</button><button aria-pressed={landscape === true} onClick={() => setOrientation(true)}>横屏</button></span></div>
         {orientError && <p className="hpp-reader-error">{orientError}</p>}
       </div>}

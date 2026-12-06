@@ -93,6 +93,12 @@ export default function ImmersiveHome({ open, manage, settings, active = true }:
   const before = queue[index - 1], after = queue[index + 1];
   const beforePoster = useAssetUrls(before?.plugin.meta.id || '', before?.item.cover ? [before.item.cover] : [])[0];
   const afterPoster = useAssetUrls(after?.plugin.meta.id || '', after?.item.cover ? [after.item.cover] : [])[0];
+  /* 邻卡海报已预取过：把条目 → 海报地址记下来；该条目成为当前卡时直接
+     复用已下载好的地址，落定即出封面，不用重新准备、重新下载。 */
+  const posterByItem = useRef(new Map<string, string>());
+  useEffect(() => { if (after && afterPoster) posterByItem.current.set(JSON.stringify([after.plugin.meta.id, after.item.id]), afterPoster); }, [after?.plugin.meta.id, after?.item.id, afterPoster]);
+  useEffect(() => { if (before && beforePoster) posterByItem.current.set(JSON.stringify([before.plugin.meta.id, before.item.id]), beforePoster); }, [before?.plugin.meta.id, before?.item.id, beforePoster]);
+  const entryPoster = current ? posterByItem.current.get(JSON.stringify([current.plugin.meta.id, current.item.id])) : undefined;
   useEffect(() => {
     if (active && more && queue.length - index < 4 && !loading.current) void load();
   }, [active, index, queue.length, more]);
@@ -102,7 +108,7 @@ export default function ImmersiveHome({ open, manage, settings, active = true }:
     return () => clearTimeout(timer);
   }, [active, after?.plugin.meta.id, after?.plugin.revision, after?.item.id]);
   return <div className="legacy-home">
-    {current ? <PluginMediaDetail key={JSON.stringify([current.plugin.meta.id,current.plugin.revision,current.item.id])} active={active} plugin={current.plugin} mediaId={current.item.id} entryEpisodeId={current.item.entryEpisodeId} entryItem={current.item} manage={manage} onSwitch={(pluginId,mediaId,start)=>app.push({kind:"media",pluginId,mediaId,start})} presentation={{mode:"preview",title:current.item.title,queueIndex:index,total:queue.length,onNext:index+1<queue.length||more?next:undefined,onPrevious:index?previous:undefined,nextPreview:after?{title:after.item.title,poster:afterPoster}:undefined,previousPreview:before?{title:before.item.title,poster:beforePoster}:undefined}}/>
+    {current ? <PluginMediaDetail key={JSON.stringify([current.plugin.meta.id,current.plugin.revision,current.item.id])} active={active} plugin={current.plugin} mediaId={current.item.id} entryEpisodeId={current.item.entryEpisodeId} entryItem={current.item} entryPoster={entryPoster} manage={manage} onSwitch={(pluginId,mediaId,start)=>app.push({kind:"media",pluginId,mediaId,start})} presentation={{mode:"preview",title:current.item.title,queueIndex:index,total:queue.length,onNext:index+1<queue.length||more?next:undefined,onPrevious:index?previous:undefined,nextPreview:after?{title:after.item.title,poster:afterPoster}:undefined,previousPreview:before?{title:before.item.title,poster:beforePoster}:undefined}}/>
       : <div className="absolute inset-0 bg-black flex flex-col items-center justify-center gap-4 text-white/60 text-xs"><img src="/splash-logo.png" alt="" className="h-[140px] w-[140px] rounded-xl" /><p>{busy?"正在加载…":available.length?"暂无可播放内容":"添加片源后开始观看"}</p>{!busy&&<button className="rounded-full px-5 py-2 bg-white/10" onClick={available.length?settings:manage}>{available.length?"选择片源":"添加片源"}</button>}</div>}
     {!!Object.keys(errors).length&&<details className="hpp-home-errors"><summary>{Object.keys(errors).length} 个片源暂不可用</summary>{Object.values(errors).map(e=><Notice key={e} error={e}/>)}<button onClick={()=>void load()}>重试片源</button></details>}
   </div>;
